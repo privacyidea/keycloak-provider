@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.privacyidea.authenticator.Const.CONFIG_API_KEY;
 import static org.privacyidea.authenticator.Const.CONFIG_CHECK_INHERITED_GROUPS;
 import static org.privacyidea.authenticator.Const.CONFIG_CUSTOM_HEADERS;
 import static org.privacyidea.authenticator.Const.CONFIG_DISABLE_PASSKEY_LOGIN;
@@ -40,10 +41,12 @@ import static org.privacyidea.authenticator.Const.CONFIG_FORWARD_CLIENT_IP;
 import static org.privacyidea.authenticator.Const.CONFIG_INCLUDED_GROUPS;
 import static org.privacyidea.authenticator.Const.CONFIG_OPENID_SEARCH_ATTRIBUTE;
 import static org.privacyidea.authenticator.Const.CONFIG_OTP_LENGTH;
+import static org.privacyidea.authenticator.Const.CONFIG_PASSKEY_MEDIATION;
 import static org.privacyidea.authenticator.Const.CONFIG_PASSKEY_ONLY;
 import static org.privacyidea.authenticator.Const.CONFIG_POLL_IN_BROWSER;
 import static org.privacyidea.authenticator.Const.CONFIG_POLL_IN_BROWSER_URL;
 import static org.privacyidea.authenticator.Const.CONFIG_REALM;
+import static org.privacyidea.authenticator.Const.CONFIG_REMEMBER_DEVICE;
 import static org.privacyidea.authenticator.Const.CONFIG_SEND_PASSWORD;
 import static org.privacyidea.authenticator.Const.CONFIG_SEND_STATIC_PASS;
 import static org.privacyidea.authenticator.Const.CONFIG_SERVER;
@@ -87,9 +90,12 @@ public class Configuration
     private final String searchUserAttribute;
     private final boolean enableOpenIdSearchByAttribute;
     private final boolean passkeyOnly;
+    private final boolean passkeyMediation;
     private final boolean entraIdUserAgent;
     private final boolean disableIdTokenHintVerification;
     private final String entraIdAudience;
+    private final boolean rememberDevice;
+    private final String apiKey;
 
     public Configuration(Map<String, String> configMap)
     {
@@ -109,6 +115,7 @@ public class Configuration
         this.doSendPassword = configMap.get(CONFIG_SEND_PASSWORD) != null && configMap.get(CONFIG_SEND_PASSWORD).equals(TRUE);
         this.doSendStaticPass = configMap.get(CONFIG_SEND_STATIC_PASS) != null && configMap.get(CONFIG_SEND_STATIC_PASS).equals(TRUE);
         this.passkeyOnly = configMap.get(CONFIG_PASSKEY_ONLY) != null && configMap.get(CONFIG_PASSKEY_ONLY).equals(TRUE);
+        this.passkeyMediation = TRUE.equals(configMap.get(CONFIG_PASSKEY_MEDIATION));
         this.doLog = configMap.get(CONFIG_ENABLE_LOG) != null && configMap.get(CONFIG_ENABLE_LOG).equals(TRUE);
         this.disablePasswordCheck =
                 configMap.get(CONFIG_DISABLE_PASSWORD_CHECK) != null && configMap.get(CONFIG_DISABLE_PASSWORD_CHECK).equals(TRUE);
@@ -121,6 +128,8 @@ public class Configuration
         this.disableIdTokenHintVerification =
                 configMap.get(CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION) != null && configMap.get(CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION).equals(TRUE);
         this.entraIdAudience = configMap.get(CONFIG_ENTRAID_AUDIENCE) == null ? "" : configMap.get(CONFIG_ENTRAID_AUDIENCE);
+        this.rememberDevice = configMap.get(CONFIG_REMEMBER_DEVICE) != null && configMap.get(CONFIG_REMEMBER_DEVICE).equals(TRUE);
+        this.apiKey = configMap.get(CONFIG_API_KEY) == null ? "" : configMap.get(CONFIG_API_KEY);
         String excludedGroupsStr = configMap.get(CONFIG_EXCLUDED_GROUPS);
         if (excludedGroupsStr != null)
         {
@@ -305,6 +314,14 @@ public class Configuration
         return passkeyOnly;
     }
 
+    /**
+     * @return whether the provider's own first form offers passkeys in the browser's autofill (conditional mediation)
+     */
+    public boolean isPasskeyMediation()
+    {
+        return passkeyMediation;
+    }
+
     public boolean isEntraIdUserAgentEnabled()
     {
         return entraIdUserAgent;
@@ -318,5 +335,15 @@ public class Configuration
     public String entraIdAudience()
     {
         return entraIdAudience;
+    }
+
+    public boolean isRememberDeviceEnabled()
+    {
+        return rememberDevice;
+    }
+
+    public String apiKey()
+    {
+        return apiKey;
     }
 }

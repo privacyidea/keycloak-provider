@@ -96,7 +96,8 @@
                             </div>
                             <div class="${properties.kcInputWrapperClass!}">
                                 <input id="username" name="username" type="text" class="${properties.kcInputClass!}"
-                                       value="" autofocus/>
+                                       value="" autofocus
+                                       autocomplete="username<#if authenticationForm.passkeyMediationChallenge?has_content> webauthn</#if>"/>
                             </div>
                         </div>
                     </#if>
@@ -141,6 +142,17 @@
                                value="${msg('privacyidea.passkeyRegisterRetryButton')}" name="retryPasskeyRegistration"
                                type="button" onclick="registerPasskey('${authenticationForm.passkeyRegistration}')"/>
                     </#if>
+                    <!-- REMEMBER DEVICE: only offered with the second factor, after a password check in this login -->
+                    <#if authenticationForm.rememberDeviceOffered && ["otp", "push", "webauthn", "passkey"]?seq_contains(authenticationForm.mode)
+                    && !(authenticationForm.passkeyRegistration?has_content)>
+                        <div class="checkbox">
+                            <label for="rememberDevice">
+                                <input id="rememberDevice" name="rememberDevice" type="checkbox" value="on"
+                                       <#if authenticationForm.rememberDeviceChecked>checked</#if>/>
+                                ${msg('privacyidea.rememberDevice')}
+                            </label>
+                        </div>
+                    </#if>
                 </div>
             </div>
 
@@ -184,6 +196,13 @@
             <#if authenticationForm.passkeyChallenge?has_content && !authenticationForm.errorMessage?has_content>
                 <script>
                     passkeyAuthentication("${authenticationForm.passkeyChallenge}", "${authenticationForm.mode}");
+                </script>
+            </#if>
+                <!-- Passkey autofill (conditional mediation) on the first form: the browser offers the passkeys
+                     in the autofill of the username field -->
+            <#if authenticationForm.passkeyMediationChallenge?has_content>
+                <script>
+                    startPasskeyMediation("${authenticationForm.passkeyMediationChallenge}");
                 </script>
             </#if>
             </#if> <!-- ENDIF PASSKEY DISABLED -->

@@ -49,32 +49,61 @@ function passkeyAuthentication(passkeyChallenge, mode) {
     }
     formResult.passkeyLoginCancelled = false;
     let challengeObject = JSON.parse(passkeyChallenge.replace(/(&quot;)/g, "\""));
-    let userVerification = "preferred";
-    if (["required", "preferred", "discouraged"].includes(challengeObject.user_verification)) {
-        userVerification = challengeObject.user_verification;
-    }
     navigator.credentials.get({
-        publicKey: {
-            challenge: Uint8Array.from(challengeObject.challenge, c => c.charCodeAt(0)),
-            rpId: challengeObject.rpId,
-            userVerification: userVerification,
-        },
+        publicKey: passkeyRequestOptions(challengeObject),
     }).then(credential => {
-        let params = {
-            transaction_id: challengeObject.transaction_id,
-            credential_id: credential.id,
-            authenticatorData: bytesToBase64(
-                new Uint8Array(credential.response.authenticatorData)),
-            clientDataJSON: bytesToBase64(new Uint8Array(credential.response.clientDataJSON)),
-            signature: bytesToBase64(new Uint8Array(credential.response.signature)),
-            userHandle: bytesToBase64(new Uint8Array(credential.response.userHandle)),
-        };
-        formResult.passkeySignResponse = JSON.stringify(params);
+        formResult.passkeySignResponse = JSON.stringify(passkeySignResponse(credential, challengeObject));
         submitForm();
     }, function (error) {
         console.log("Passkey authentication error: " + error);
         formResult.passkeyLoginCancelled = true;
     });
+}
+
+// Passkey autofill on the first form (WebAuthn conditional mediation). The browser offers the passkeys in the
+// autofill of the username field. A chosen passkey signs the challenge, and the form is sent like a passkey login.
+// The request stays open until the user chooses a passkey or the page is left.
+async function startPasskeyMediation(passkeyChallenge) {
+    if (!passkeyChallenge || !window.PublicKeyCredential
+        || typeof PublicKeyCredential.isConditionalMediationAvailable !== "function"
+        || !(await PublicKeyCredential.isConditionalMediationAvailable())) {
+        console.log("Passkey autofill: not available in this browser.");
+        return;
+    }
+    let challengeObject = JSON.parse(passkeyChallenge.replace(/(&quot;)/g, "\""));
+    try {
+        const credential = await navigator.credentials.get({
+            mediation: "conditional",
+            publicKey: passkeyRequestOptions(challengeObject),
+        });
+        formResult.passkeySignResponse = JSON.stringify(passkeySignResponse(credential, challengeObject));
+        submitForm();
+    } catch (error) {
+        console.log("Passkey autofill: " + error);
+    }
+}
+
+function passkeyRequestOptions(challengeObject) {
+    let userVerification = "preferred";
+    if (["required", "preferred", "discouraged"].includes(challengeObject.user_verification)) {
+        userVerification = challengeObject.user_verification;
+    }
+    return {
+        challenge: Uint8Array.from(challengeObject.challenge, c => c.charCodeAt(0)),
+        rpId: challengeObject.rpId,
+        userVerification: userVerification,
+    };
+}
+
+function passkeySignResponse(credential, challengeObject) {
+    return {
+        transaction_id: challengeObject.transaction_id,
+        credential_id: credential.id,
+        authenticatorData: bytesToBase64(new Uint8Array(credential.response.authenticatorData)),
+        clientDataJSON: bytesToBase64(new Uint8Array(credential.response.clientDataJSON)),
+        signature: bytesToBase64(new Uint8Array(credential.response.signature)),
+        userHandle: bytesToBase64(new Uint8Array(credential.response.userHandle)),
+    };
 }
 
 // Use the passkey_registration from the response as input to this function

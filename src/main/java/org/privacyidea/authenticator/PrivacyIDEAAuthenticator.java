@@ -35,6 +35,7 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -50,6 +51,8 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserCredentialModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.protocol.LoginProtocol;
+import org.keycloak.services.managers.AuthenticationManager;
 import org.keycloak.sessions.AuthenticationSessionModel;
 import org.keycloak.utils.StringUtil;
 import org.privacyidea.AuthenticationStatus;
@@ -64,6 +67,7 @@ import static org.privacyidea.PIConstants.PASSWORD;
 import static org.privacyidea.PIConstants.USERNAME;
 import static org.privacyidea.authenticator.Const.FORM_FILE_NAME;
 import static org.privacyidea.authenticator.Const.FORM_OTP;
+import static org.privacyidea.authenticator.Const.FORM_REMEMBER_DEVICE;
 import static org.privacyidea.authenticator.Const.MSG_AUTH_FAILED;
 import static org.privacyidea.authenticator.Const.MSG_INVALID_CREDENTIALS;
 import static org.privacyidea.authenticator.Const.MSG_PASSKEY_AUTH_FAILED;
@@ -76,13 +80,16 @@ import static org.privacyidea.authenticator.Const.NOTE_ENTRAID_FLOW;
 import static org.privacyidea.authenticator.Const.NOTE_OTP_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_REGISTRATION_SERIAL;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_TRANSACTION_ID;
+import static org.privacyidea.authenticator.Const.NOTE_PASSWORD_CHECKED;
 import static org.privacyidea.authenticator.Const.NOTE_PUSH_TRANSACTION_ID;
+import static org.privacyidea.authenticator.Const.NOTE_REMEMBER_DEVICE_OFFERED;
 import static org.privacyidea.authenticator.Const.NOTE_WEBAUTHN_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.OPENID_CLAIM_ISSUER;
 import static org.privacyidea.authenticator.Const.OPENID_CLAIM_PREFERRED_USERNAME;
 import static org.privacyidea.authenticator.Const.OPENID_PARAM_ID_TOKEN_HINT;
 import static org.privacyidea.authenticator.Const.OPENID_PARAM_SCOPE;
 import static org.privacyidea.authenticator.Const.OPENID_VALUE;
+import static org.privacyidea.authenticator.Const.PARAM_REQUEST_PERSISTENT_COOKIE;
 import static org.privacyidea.authenticator.Const.PLUGIN_USER_AGENT;
 import static org.privacyidea.authenticator.Const.TRUE;
 
@@ -91,7 +98,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
     private final Logger logger = Logger.getLogger(PrivacyIDEAAuthenticator.class);
     private final Util util;
     private final EntraIdTokenHintVerifier entraIdTokenHintVerifier;
-    private final ConcurrentHashMap<String, Pair> piInstanceMap = new ConcurrentHashMap<>();
+    // Package-private so that tests can put a Pair with a mocked PrivacyIDEA for a realm
+    final ConcurrentHashMap<String, Pair> piInstanceMap = new ConcurrentHashMap<>();
     private final Gson gson = new Gson();
     private boolean logEnabled = false;
 
@@ -170,6 +178,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                                                  .realm(config.realm())
                                                  .serviceAccount(config.serviceAccountName(), config.serviceAccountPass())
                                                  .serviceRealm(config.serviceAccountRealm())
+                                                 .apiKey(config.apiKey())
                                                  .httpTimeoutMs(config.httpTimeoutMs())
                                                  .build();
 
@@ -185,7 +194,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     error("Failed to close privacyIDEA instance!");
                 }
             }
-            Pair pair = new Pair(privacyIDEA, config);
+            Pair pair = new Pair(privacyIDEA, config, new RememberDevice(config, this));
             piInstanceMap.put(kcRealm, pair);
         }
 
@@ -217,6 +226,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
         // Reset
         authenticationSession.setUserSessionNote("privacyidea_authentication_method", "otp");
+        authenticationSession.removeAuthNote(NOTE_REMEMBER_DEVICE_OFFERED);
 
         // Check for an openid from entraid request first
         if (processOpenIDRequest(context, config, formData))
@@ -227,6 +237,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // Check if a user is already present.
         // If no user is present, request it. Optionally request the password if not disabled.
         UserModel user = context.getUser();
+        Map<String, String> headers = util.getHeaders(context, config);
 
         if (user == null)
         {
@@ -242,6 +253,17 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 context.success();
                 return;
             }
+
+            // Remember device: needs a password check earlier in this login (Keycloak form or this provider)
+            if (rememberDeviceAllowed(context, currentPair, headers))
+            {
+                if (isRememberedDevice(context, currentPair, user, headers))
+                {
+                    context.success();
+                    return;
+                }
+                offerRememberDevice(authenticationSession, piForm);
+            }
         }
 
         if (config.isPasskeyOnly() && !config.isDisablePasskeyLogin())
@@ -255,8 +277,6 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         {
             currentPassword = formData.getFirst(PASSWORD);
         }
-
-        Map<String, String> headers = util.getHeaders(context, config);
 
         // Trigger challenges if configured. If not, the function does nothing
         if (user != null)
@@ -276,6 +296,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
         // Prepare the form and auth notes to pass infos to the UI and the next step
         authenticationSession.setAuthNote(NOTE_COUNTER, "0");
+        addPasskeyMediation(context, currentPair, piForm);
         context.form().setAttribute(AUTH_FORM, piForm);
         Response responseForm = context.form().createForm(FORM_FILE_NAME);
 
@@ -405,11 +426,12 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // Get the configuration and privacyIDEA instance for the current realm
         loadConfiguration(context);
         String kcRealm = context.getRealm().getName();
+        Pair pair;
         PrivacyIDEA privacyIDEA;
         Configuration config;
         if (piInstanceMap.containsKey(kcRealm))
         {
-            Pair pair = piInstanceMap.get(kcRealm);
+            pair = piInstanceMap.get(kcRealm);
             privacyIDEA = pair.privacyIDEA();
             config = pair.configuration();
         }
@@ -467,6 +489,15 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             return;
         }
         piForm.setAutoSubmitLength(config.otpLength());
+        // Only addPasskeyMediation puts a new autofill challenge into a form that shows the first step again
+        piForm.setPasskeyMediationChallenge(null);
+
+        // Remember device: the form comes back from the browser, so only the server's note decides whether it is offered
+        boolean rememberDeviceOffered = TRUE.equals(authenticationSession.getAuthNote(NOTE_REMEMBER_DEVICE_OFFERED));
+        boolean rememberDeviceRequested = rememberDeviceOffered && pair.rememberDevice().isConfigured()
+                                          && formData.containsKey(FORM_REMEMBER_DEVICE);
+        piForm.setRememberDeviceOffered(rememberDeviceOffered);
+        piForm.setRememberDeviceChecked(rememberDeviceRequested);
 
         String otpTransactionId = "";
         String pushTransactionId = "";
@@ -477,6 +508,14 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
         Map<String, String> headers = util.getHeaders(context, config);
         kcForm.setAttribute(AUTH_FORM, piForm);
+
+        // Remember device opt-in: privacyIDEA issues the cookie on a successful /validate/check with this parameter.
+        // The java-client sends the API key, which privacyIDEA also needs for this, with every request.
+        Map<String, String> rememberDeviceParams = new LinkedHashMap<>();
+        if (rememberDeviceRequested)
+        {
+            rememberDeviceParams.put(PARAM_REQUEST_PERSISTENT_COOKIE, "1");
+        }
 
         boolean didTrigger = false;
         PIResponse response = null;
@@ -494,7 +533,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 String passkeyTransactionID = authenticationSession.getAuthNote(NOTE_PASSKEY_TRANSACTION_ID);
 
                 response = privacyIDEA.validateCheckPasskey(passkeyTransactionID, piFormResult.passkeySignResponse, piFormResult.origin,
-                                                            headers);
+                                                            rememberDeviceParams, headers);
                 if (response != null)
                 {
                     if (response.authenticationSuccessful())
@@ -507,6 +546,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                             {
                                 error("User " + response.username + " not found in realm " + context.getRealm().getName());
                                 kcForm.setError(MSG_USER_NOT_FOUND);
+                                addPasskeyMediation(context, pair, piForm);
                                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                                 context.challenge(responseForm);
                                 return;
@@ -519,6 +559,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                             context.failure(AuthenticationFlowError.GENERIC_AUTHENTICATION_ERROR);
                             return;
                         }
+                        // Store the remember device cookie that privacyIDEA issued for the opt-in
+                        pair.rememberDevice().relay(context, response);
                         context.success();
                         // Set the info that fido was used for the protocol mapper
                         authenticationSession.setUserSessionNote("privacyidea_authentication_method", "fido2");
@@ -534,6 +576,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     else
                     {
                         piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
+                        addPasskeyMediation(context, pair, piForm);
                         kcForm.setAttribute(AUTH_FORM, piForm);
                         Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                         context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
@@ -628,6 +671,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 logger.error("Username was requested but has not been provided!");
                 kcForm.setError(MSG_USERNAME_REQUIRED);
+                addPasskeyMediation(context, pair, piForm);
                 kcForm.setAttribute(AUTH_FORM, piForm);
                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                 context.challenge(responseForm);
@@ -638,6 +682,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 logger.error("User " + username + " not found in realm " + context.getRealm().getName());
                 kcForm.setError(MSG_INVALID_CREDENTIALS);
+                addPasskeyMediation(context, pair, piForm);
                 kcForm.setAttribute(AUTH_FORM, piForm);
                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                 context.challenge(responseForm);
@@ -651,14 +696,18 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 {
                     logger.debug("User " + username + " tried to authenticate with a wrong password.");
                     kcForm.setError(MSG_INVALID_CREDENTIALS);
+                    addPasskeyMediation(context, pair, piForm);
                     kcForm.setAttribute(AUTH_FORM, piForm);
                     Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                     context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
                     return;
                 }
+                authenticationSession.setAuthNote(NOTE_PASSWORD_CHECKED, TRUE);
             }
             context.clearUser();
             context.setUser(userModel);
+            // The first form is done. A passkey transaction of this step can only be the one of the autofill.
+            authenticationSession.removeAuthNote(NOTE_PASSKEY_TRANSACTION_ID);
 
             // Now that we have a user, we can check if MFA is required for the user's groups
             boolean mfaExcludedByGroup = util.checkMFAExcludedByGroup(config, userModel);
@@ -666,6 +715,17 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 context.success();
                 return;
+            }
+
+            // Remember device: this provider has just checked the password on its own login form
+            if (!config.isDisablePasswordCheck() && rememberDeviceAllowed(context, pair, headers))
+            {
+                if (isRememberedDevice(context, pair, userModel, headers))
+                {
+                    context.success();
+                    return;
+                }
+                offerRememberDevice(authenticationSession, piForm);
             }
         }
 
@@ -682,6 +742,9 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         kcForm.setAttribute(AUTH_FORM, piForm);
         boolean fido2Used = false;
 
+        Map<String, String> checkParams = util.getAdditionalParamsFromContext(context, config);
+        checkParams.putAll(rememberDeviceParams);
+
         // Send a request to privacyIDEA depending on the mode. Evaluation of the response is done afterward independently of the mode.
         if (Mode.PUSH.equals(currentMode))
         {
@@ -690,8 +753,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             if (pollTransactionStatus == ChallengeStatus.accept)
             {
                 // If the challenge has been answered, finalize with a call to validate check
-                response = privacyIDEA.validateCheck(currentUsername, "", pushTransactionId,
-                                                     util.getAdditionalParamsFromContext(context, config), headers);
+                response = privacyIDEA.validateCheck(currentUsername, "", pushTransactionId, checkParams, headers);
             }
             else if (pollTransactionStatus == ChallengeStatus.declined)
             {
@@ -715,8 +777,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             else
             {
                 response = privacyIDEA.validateCheckWebAuthn(currentUsername, webAuthnTransactionId, piFormResult.webAuthnSignResponse,
-                                                             piFormResult.origin, util.getAdditionalParamsFromContext(context, config),
-                                                             headers);
+                                                             piFormResult.origin, checkParams, headers);
                 fido2Used = true;
             }
         }
@@ -729,13 +790,15 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         else if (!piFormResult.modeChanged)
         {
             // /validate/check with the OTP input
-            response = privacyIDEA.validateCheck(currentUsername, formData.getFirst(FORM_OTP), otpTransactionId,
-                                                 util.getAdditionalParamsFromContext(context, config), headers);
+            response = privacyIDEA.validateCheck(currentUsername, formData.getFirst(FORM_OTP), otpTransactionId, checkParams,
+                                                 headers);
         }
 
         // Evaluate the response: Check for success, error or new challenges
         if (response != null)
         {
+            // Store, rotate or remove the remember device cookie as privacyIDEA says
+            pair.rememberDevice().relay(context, response);
             if (response.authenticationSuccessful())
             {
                 context.success();
@@ -749,6 +812,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             if (response.error != null)
             {
                 kcForm.setError(response.error.message);
+                addPasskeyMediation(context, pair, piForm);
                 context.failureChallenge(AuthenticationFlowError.INVALID_USER, kcForm.createForm(FORM_FILE_NAME));
                 return;
             }
@@ -834,6 +898,99 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 context.challenge(kcForm.createForm(FORM_FILE_NAME));
             }
         }
+    }
+
+    /**
+     * Remember device needs a password check earlier in the same login: by a Keycloak password form before this step
+     * (auth note PASSWORD_VALIDATED) or by this provider on its own login form (auth note NOTE_PASSWORD_CHECKED). It is
+     * not used when the client asks for a new login (OIDC prompt=login, SAML ForceAuthn). Fails closed.
+     *
+     * @param context AuthenticationFlowContext
+     * @param pair    privacyIDEA instance and configuration of the realm
+     * @param headers headers for privacyIDEA
+     * @return true if the device may be recognized and the checkbox may be offered
+     */
+    boolean rememberDeviceAllowed(AuthenticationFlowContext context, Pair pair, Map<String, String> headers)
+    {
+        if (!pair.rememberDevice().isConfigured() || pair.configuration().isPasskeyOnly())
+        {
+            return false;
+        }
+        AuthenticationSessionModel authenticationSession = context.getAuthenticationSession();
+        if (!TRUE.equals(authenticationSession.getAuthNote(AuthenticationManager.PASSWORD_VALIDATED))
+            && !TRUE.equals(authenticationSession.getAuthNote(NOTE_PASSWORD_CHECKED)))
+        {
+            log("Remember device: no password was checked before this step, the second factor is required.");
+            return false;
+        }
+        LoginProtocol protocol = context.getSession().getProvider(LoginProtocol.class, authenticationSession.getProtocol());
+        if (protocol != null && protocol.requireReauthentication(null, authenticationSession))
+        {
+            log("Remember device: the client requested a new login, the second factor is required.");
+            return false;
+        }
+        return pair.rememberDevice().isServerCapable(pair.privacyIDEA(), headers);
+    }
+
+    /**
+     * Asks privacyIDEA whether the browser's remember device cookie belongs to a remembered device of the user. On a hit,
+     * privacyIDEA rotates the cookie and the new value is passed on to the browser.
+     *
+     * @return true if the second factor can be skipped
+     */
+    boolean isRememberedDevice(AuthenticationFlowContext context, Pair pair, UserModel user, Map<String, String> headers)
+    {
+        String cookie = RememberDevice.readCookie(context);
+        if (StringUtil.isBlank(cookie))
+        {
+            return false;
+        }
+        Map<String, String> recognitionHeaders = new LinkedHashMap<>(headers);
+        pair.rememberDevice().addRecognitionData(recognitionHeaders, cookie);
+        PIResponse response = pair.privacyIDEA().rememberDeviceCheck(user.getUsername(), recognitionHeaders);
+        pair.rememberDevice().relay(context, response);
+        if (response != null && response.value)
+        {
+            context.getAuthenticationSession().setUserSessionNote("privacyidea_authentication_method", "remember_device");
+            log("Remember device: privacyIDEA recognized the device of " + user.getUsername() + ", skipping the second factor.");
+            return true;
+        }
+        log("Remember device: privacyIDEA did not recognize the device of " + user.getUsername() + ".");
+        return false;
+    }
+
+    /**
+     * Passkey autofill: if the form shows the first step of this provider (username, and password), gets a new passkey
+     * challenge from privacyIDEA. The browser offers the user's passkeys in the autofill of the username field
+     * (WebAuthn conditional mediation), and a chosen passkey is checked like a passkey login. Does nothing for other
+     * forms or if the feature is off.
+     *
+     * @param context AuthenticationFlowContext
+     * @param pair    privacyIDEA instance and configuration of the realm
+     * @param piForm  the form to show, which gets the challenge
+     */
+    void addPasskeyMediation(AuthenticationFlowContext context, Pair pair, AuthenticationForm piForm)
+    {
+        piForm.setPasskeyMediationChallenge(null);
+        Configuration config = pair.configuration();
+        if (!piForm.isFirstStep() || !config.isPasskeyMediation() || config.isDisablePasskeyLogin())
+        {
+            return;
+        }
+        PIResponse response = pair.privacyIDEA().validateInitialize("passkey");
+        if (response == null || StringUtil.isBlank(response.passkeyChallenge))
+        {
+            error("Passkey autofill: privacyIDEA returned no passkey challenge.");
+            return;
+        }
+        piForm.setPasskeyMediationChallenge(response.passkeyChallenge);
+        context.getAuthenticationSession().setAuthNote(NOTE_PASSKEY_TRANSACTION_ID, response.transactionID);
+    }
+
+    private void offerRememberDevice(AuthenticationSessionModel authenticationSession, AuthenticationForm piForm)
+    {
+        authenticationSession.setAuthNote(NOTE_REMEMBER_DEVICE_OFFERED, TRUE);
+        piForm.setRememberDeviceOffered(true);
     }
 
     @Override

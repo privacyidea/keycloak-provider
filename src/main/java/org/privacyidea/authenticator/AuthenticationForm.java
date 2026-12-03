@@ -50,9 +50,15 @@ public class AuthenticationForm
     // from privacyIDEA) or the regular webauthn that has been triggered for the user explicitly.
     private String passkeyRegistration = null;
     private String passkeyChallenge = null;
+    // Challenge for the passkey autofill (conditional mediation) on the provider's own first form. Separate from
+    // passkeyChallenge, which starts the passkey dialog at once.
+    private String passkeyMediationChallenge = null;
     private boolean disablePasskeyLogin = false;
     private boolean isEnrollViaMultichallenge = false;
     private boolean isEnrollViaMultichallengeOptional = false;
+    // Display only: the server decides with auth notes whether the opt-in is sent, as this form comes back from the browser
+    private boolean rememberDeviceOffered = false;
+    private boolean rememberDeviceChecked = false;
 
     public AuthenticationForm(Configuration configuration)
     {
@@ -280,6 +286,16 @@ public class AuthenticationForm
         this.passkeyChallenge = passkeyChallenge;
     }
 
+    public String getPasskeyMediationChallenge()
+    {
+        return passkeyMediationChallenge;
+    }
+
+    public void setPasskeyMediationChallenge(String passkeyMediationChallenge)
+    {
+        this.passkeyMediationChallenge = passkeyMediationChallenge;
+    }
+
     public String getEnrollmentLink()
     {
         return enrollmentLink;
@@ -318,5 +334,25 @@ public class AuthenticationForm
     public void setEnrollViaMultichallengeOptional(boolean enrollViaMultichallengeOptional)
     {
         isEnrollViaMultichallengeOptional = enrollViaMultichallengeOptional;
+    }
+
+    public boolean isRememberDeviceOffered()
+    {
+        return rememberDeviceOffered;
+    }
+
+    public void setRememberDeviceOffered(boolean rememberDeviceOffered)
+    {
+        this.rememberDeviceOffered = rememberDeviceOffered;
+    }
+
+    public boolean isRememberDeviceChecked()
+    {
+        return rememberDeviceChecked;
+    }
+
+    public void setRememberDeviceChecked(boolean rememberDeviceChecked)
+    {
+        this.rememberDeviceChecked = rememberDeviceChecked;
     }
 }

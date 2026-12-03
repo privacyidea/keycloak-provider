@@ -179,6 +179,17 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
                                         "NOTE: If this is enabled, the 'Passkey Only' option will be ignored.");
         configProperties.add(disablePasskeyLogin);
 
+        ProviderConfigProperty passkeyMediation = new ProviderConfigProperty();
+        passkeyMediation.setType(ProviderConfigProperty.BOOLEAN_TYPE);
+        passkeyMediation.setDefaultValue(false);
+        passkeyMediation.setName(Const.CONFIG_PASSKEY_MEDIATION);
+        passkeyMediation.setLabel("Enable Passkey Autofill");
+        passkeyMediation.setHelpText("On the username form of this provider, the browser offers the user's passkeys in the " +
+                                     "autofill of the username field (WebAuthn conditional mediation). Each display of that form " +
+                                     "requests a passkey challenge from privacyIDEA. Only used when this provider asks for the " +
+                                     "username itself. Ignored if 'Disable Passkey Login' or 'Passkey Only' is enabled.");
+        configProperties.add(passkeyMediation);
+
         ProviderConfigProperty enableOpenIdSearch = new ProviderConfigProperty();
         enableOpenIdSearch.setType(ProviderConfigProperty.BOOLEAN_TYPE);
         enableOpenIdSearch.setDefaultValue(false);
@@ -333,6 +344,26 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
         pollInBrowserURL.setHelpText("Optional. If poll in browser should use a deviating URL, set it here. " +
                                      "Otherwise, the general URL will be used.");
         configProperties.add(pollInBrowserURL);
+
+        ProviderConfigProperty rememberDevice = new ProviderConfigProperty();
+        rememberDevice.setType(ProviderConfigProperty.BOOLEAN_TYPE);
+        rememberDevice.setName(Const.CONFIG_REMEMBER_DEVICE);
+        rememberDevice.setLabel("Remember Device");
+        rememberDevice.setDefaultValue(false);
+        rememberDevice.setHelpText("Offer a 'Remember this device' checkbox with the second factor. A remembered device skips the " +
+                                   "second factor on later logins. Needs privacyIDEA 3.14 or later, the API Key below and a " +
+                                   "'remember_device' policy in privacyIDEA. NOTE: Only works if the password was checked " +
+                                   "before the second factor in the same login, by a Keycloak password form or by this provider.");
+        configProperties.add(rememberDevice);
+
+        ProviderConfigProperty apiKey = new ProviderConfigProperty();
+        apiKey.setType(ProviderConfigProperty.PASSWORD);
+        apiKey.setName(Const.CONFIG_API_KEY);
+        apiKey.setLabel("API Key");
+        apiKey.setHelpText("API key of the API client created for this Keycloak in privacyIDEA. If set, it is sent with every " +
+                          "request to privacyIDEA. Needed for Remember Device. Requests of Poll in Browser come from the " +
+                          "browser and never carry it.");
+        configProperties.add(apiKey);
 
         ProviderConfigProperty debugLog = new ProviderConfigProperty();
         debugLog.setType(ProviderConfigProperty.BOOLEAN_TYPE);
