@@ -179,6 +179,17 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
                                         "NOTE: If this is enabled, the 'Passkey Only' option will be ignored.");
         configProperties.add(disablePasskeyLogin);
 
+        ProviderConfigProperty passkeyMediation = new ProviderConfigProperty();
+        passkeyMediation.setType(ProviderConfigProperty.BOOLEAN_TYPE);
+        passkeyMediation.setDefaultValue(false);
+        passkeyMediation.setName(Const.CONFIG_PASSKEY_MEDIATION);
+        passkeyMediation.setLabel("Enable Passkey Autofill");
+        passkeyMediation.setHelpText("On the username form of this provider, the browser offers the user's passkeys in the " +
+                                     "autofill of the username field (WebAuthn conditional mediation). Each display of that form " +
+                                     "requests a passkey challenge from privacyIDEA. Only used when this provider asks for the " +
+                                     "username itself. Ignored if 'Disable Passkey Login' or 'Passkey Only' is enabled.");
+        configProperties.add(passkeyMediation);
+
         ProviderConfigProperty enableOpenIdSearch = new ProviderConfigProperty();
         enableOpenIdSearch.setType(ProviderConfigProperty.BOOLEAN_TYPE);
         enableOpenIdSearch.setDefaultValue(false);
@@ -349,7 +360,9 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
         apiKey.setType(ProviderConfigProperty.PASSWORD);
         apiKey.setName(Const.CONFIG_API_KEY);
         apiKey.setLabel("API Key");
-        apiKey.setHelpText("API key of the API client created for this Keycloak in privacyIDEA. Needed for Remember Device.");
+        apiKey.setHelpText("API key of the API client created for this Keycloak in privacyIDEA. If set, it is sent with every " +
+                          "request to privacyIDEA. Needed for Remember Device. Requests of Poll in Browser come from the " +
+                          "browser and never carry it.");
         configProperties.add(apiKey);
 
         ProviderConfigProperty debugLog = new ProviderConfigProperty();

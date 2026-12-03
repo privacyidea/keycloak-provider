@@ -21,7 +21,6 @@ import jakarta.ws.rs.core.Cookie;
 import jakarta.ws.rs.core.NewCookie;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
@@ -32,7 +31,6 @@ import org.privacyidea.PIResponse;
 import org.privacyidea.PrivacyIDEA;
 
 import static org.privacyidea.PIConstants.HEADER_COOKIE;
-import static org.privacyidea.PIConstants.HEADER_X_API_KEY;
 
 /**
  * "Remember this device": relays privacyIDEA's pi_remember_device cookie between privacyIDEA and the browser and
@@ -82,7 +80,7 @@ public class RememberDevice
      * answer or it has expired. Fails closed: false until privacyIDEA answered true.
      *
      * @param privacyIDEA the privacyIDEA instance of the realm
-     * @param headers     the headers of the current request, the API key is added to a copy
+     * @param headers     the headers of the current request. The java-client adds the API key.
      * @return true if privacyIDEA advertises remember device for this client
      */
     boolean isServerCapable(PrivacyIDEA privacyIDEA, Map<String, String> headers)
@@ -93,9 +91,7 @@ public class RememberDevice
         }
         if (!isCapabilityResolved())
         {
-            Map<String, String> capabilityHeaders = new LinkedHashMap<>(headers);
-            addApiKey(capabilityHeaders);
-            Boolean capability = privacyIDEA.getRememberDeviceCapability(capabilityHeaders);
+            Boolean capability = privacyIDEA.getRememberDeviceCapability(headers);
             cacheServerCapability(capability);
             if (capability == null)
             {
@@ -140,21 +136,10 @@ public class RememberDevice
     }
 
     /**
-     * Adds the API key, which identifies this client to privacyIDEA. Only for requests that need it: the capability
-     * check, the recognition and an opt-in on /validate/check. A plain login sends no key, so a wrong or revoked key
-     * cannot break it.
-     */
-    void addApiKey(Map<String, String> headers)
-    {
-        headers.put(HEADER_X_API_KEY, config.apiKey());
-    }
-
-    /**
-     * Adds the API key and the stored cookie for POST /validate/remember_device.
+     * Adds the stored cookie for POST /validate/remember_device. The java-client adds the API key to every request.
      */
     void addRecognitionData(Map<String, String> headers, String cookieValue)
     {
-        addApiKey(headers);
         headers.put(HEADER_COOKIE, COOKIE_NAME + "=" + cookieValue);
     }
 

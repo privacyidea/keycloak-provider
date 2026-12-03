@@ -50,6 +50,9 @@ public class AuthenticationForm
     // from privacyIDEA) or the regular webauthn that has been triggered for the user explicitly.
     private String passkeyRegistration = null;
     private String passkeyChallenge = null;
+    // Challenge for the passkey autofill (conditional mediation) on the provider's own first form. Separate from
+    // passkeyChallenge, which starts the passkey dialog at once.
+    private String passkeyMediationChallenge = null;
     private boolean disablePasskeyLogin = false;
     private boolean isEnrollViaMultichallenge = false;
     private boolean isEnrollViaMultichallengeOptional = false;
@@ -281,6 +284,16 @@ public class AuthenticationForm
     public void setPasskeyChallenge(String passkeyChallenge)
     {
         this.passkeyChallenge = passkeyChallenge;
+    }
+
+    public String getPasskeyMediationChallenge()
+    {
+        return passkeyMediationChallenge;
+    }
+
+    public void setPasskeyMediationChallenge(String passkeyMediationChallenge)
+    {
+        this.passkeyMediationChallenge = passkeyMediationChallenge;
     }
 
     public String getEnrollmentLink()

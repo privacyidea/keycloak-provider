@@ -45,7 +45,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.privacyidea.PIConstants.HEADER_COOKIE;
-import static org.privacyidea.PIConstants.HEADER_X_API_KEY;
 
 /**
  * Unit tests for {@link RememberDevice}: parsing privacyIDEA's Set-Cookie, the cookie written to the browser and the
@@ -99,21 +98,15 @@ public class RememberDeviceTest
     }
 
     @Test
-    public void capabilityIsCachedAndSentWithApiKey()
+    public void capabilityIsCached()
     {
         RememberDevice rd = rememberDevice(true, "key");
-        when(privacyIDEA.getRememberDeviceCapability(anyMap())).thenAnswer(invocation -> {
-            Map<String, String> headers = invocation.getArgument(0);
-            assertEquals("key", headers.get(HEADER_X_API_KEY));
-            return Boolean.TRUE;
-        });
+        when(privacyIDEA.getRememberDeviceCapability(anyMap())).thenReturn(Boolean.TRUE);
         Map<String, String> headers = new HashMap<>();
 
         assertTrue(rd.isServerCapable(privacyIDEA, headers));
         assertTrue(rd.isServerCapable(privacyIDEA, headers));
         verify(privacyIDEA, times(1)).getRememberDeviceCapability(anyMap());
-        // The caller's headers stay without the API key
-        assertFalse(headers.containsKey(HEADER_X_API_KEY));
 
         now.addAndGet(RememberDevice.CAPABILITY_TTL_MILLIS);
         assertTrue(rd.isServerCapable(privacyIDEA, headers));
@@ -151,13 +144,13 @@ public class RememberDeviceTest
     }
 
     @Test
-    public void recognitionDataCarriesApiKeyAndCookie()
+    public void recognitionDataCarriesTheCookie()
     {
         Map<String, String> headers = new LinkedHashMap<>();
         rememberDevice(true, "key").addRecognitionData(headers, "series:2");
 
-        assertEquals("key", headers.get(HEADER_X_API_KEY));
-        assertEquals("pi_remember_device=series:2", headers.get(HEADER_COOKIE));
+        // The java-client adds the API key to every request, so the provider does not add it here
+        assertEquals(Map.of(HEADER_COOKIE, "pi_remember_device=series:2"), headers);
     }
 
     @Test

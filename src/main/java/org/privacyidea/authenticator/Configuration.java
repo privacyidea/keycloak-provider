@@ -41,6 +41,7 @@ import static org.privacyidea.authenticator.Const.CONFIG_FORWARD_CLIENT_IP;
 import static org.privacyidea.authenticator.Const.CONFIG_INCLUDED_GROUPS;
 import static org.privacyidea.authenticator.Const.CONFIG_OPENID_SEARCH_ATTRIBUTE;
 import static org.privacyidea.authenticator.Const.CONFIG_OTP_LENGTH;
+import static org.privacyidea.authenticator.Const.CONFIG_PASSKEY_MEDIATION;
 import static org.privacyidea.authenticator.Const.CONFIG_PASSKEY_ONLY;
 import static org.privacyidea.authenticator.Const.CONFIG_POLL_IN_BROWSER;
 import static org.privacyidea.authenticator.Const.CONFIG_POLL_IN_BROWSER_URL;
@@ -89,6 +90,7 @@ public class Configuration
     private final String searchUserAttribute;
     private final boolean enableOpenIdSearchByAttribute;
     private final boolean passkeyOnly;
+    private final boolean passkeyMediation;
     private final boolean entraIdUserAgent;
     private final boolean disableIdTokenHintVerification;
     private final String entraIdAudience;
@@ -113,6 +115,7 @@ public class Configuration
         this.doSendPassword = configMap.get(CONFIG_SEND_PASSWORD) != null && configMap.get(CONFIG_SEND_PASSWORD).equals(TRUE);
         this.doSendStaticPass = configMap.get(CONFIG_SEND_STATIC_PASS) != null && configMap.get(CONFIG_SEND_STATIC_PASS).equals(TRUE);
         this.passkeyOnly = configMap.get(CONFIG_PASSKEY_ONLY) != null && configMap.get(CONFIG_PASSKEY_ONLY).equals(TRUE);
+        this.passkeyMediation = TRUE.equals(configMap.get(CONFIG_PASSKEY_MEDIATION));
         this.doLog = configMap.get(CONFIG_ENABLE_LOG) != null && configMap.get(CONFIG_ENABLE_LOG).equals(TRUE);
         this.disablePasswordCheck =
                 configMap.get(CONFIG_DISABLE_PASSWORD_CHECK) != null && configMap.get(CONFIG_DISABLE_PASSWORD_CHECK).equals(TRUE);
@@ -309,6 +312,14 @@ public class Configuration
     public boolean isPasskeyOnly()
     {
         return passkeyOnly;
+    }
+
+    /**
+     * @return whether the provider's own first form offers passkeys in the browser's autofill (conditional mediation)
+     */
+    public boolean isPasskeyMediation()
+    {
+        return passkeyMediation;
     }
 
     public boolean isEntraIdUserAgentEnabled()
