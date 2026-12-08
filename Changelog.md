@@ -156,6 +156,11 @@
 * Change: Requires privacyIDEA-java-client 1.7.0. Since 1.6.0, the java-client no longer follows HTTP redirects. The
     configured privacyIDEA URL must be the final URL: a URL that answers with a redirect (for example http to https, or
     a different path) makes every request to privacyIDEA fail.
+* Fix: Each configuration of the privacyIDEA step has its own privacyIDEA client. Before, a realm with two privacyIDEA
+    steps with different settings made a new client on each login. Logins at the same time no longer leave unused
+    clients. Each unused client kept a thread that got a new JWT of the service account.
+* Change: Each GitHub release has the jar, its SBOM in CycloneDX JSON format and the SHA-256 checksums of both files.
+    The SBOM lists the java-client and the libraries that the java-client bundles.
 
 ### v1.8.0 - 2026-07-01
 
