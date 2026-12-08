@@ -161,6 +161,10 @@
     clients. Each unused client kept a thread that got a new JWT of the service account.
 * Change: Each GitHub release has the jar, its SBOM in CycloneDX JSON format and the SHA-256 checksums of both files.
     The SBOM lists the java-client and the libraries that the java-client bundles.
+* Feature: Each page of the step has the template attribute `authenticationFormData`, for themes that render the page
+    with JavaScript, for example Keycloakify. Such a theme cannot read the Java object `authenticationForm`. The map has
+    the same fields as the JSON in the hidden field `authenticationForm`, and the values `firstStep` and
+    `pollInBrowserAvailable`. A field without a value is not in the map. Contributed by Johannes Reppin (#259).
 
 ### v1.8.0 - 2026-07-01
 

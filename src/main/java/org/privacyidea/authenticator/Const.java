@@ -38,6 +38,9 @@ final class Const
     static final List<Integer> POLLING_INTERVALS = Arrays.asList(4, 3, 2);
 
     static final String FORM_FILE_NAME = "privacyIDEA.ftl";
+    // Template attribute with the fields of the AuthenticationForm as a map, for themes that render the page with
+    // JavaScript, for example Keycloakify
+    static final String AUTH_FORM_DATA = "authenticationFormData";
     static final String FORM_OTP = "otp";
 
     // Keycloak 26.4 and later: the credential types that the login checked, as a JSON array (AuthenticationProcessor)
