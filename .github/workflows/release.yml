@@ -1,7 +1,13 @@
-# Build the provider jar and publish a GitHub release when a version tag is pushed.
-# The release notes are taken from the matching section of Changelog.md.
-# As in build.yml, the java-client submodule is built and installed first so the
-# provider can resolve the (non-public) privacyidea-java-client dependency.
+# Publish a GitHub release when a version tag, for example v1.9.0, is pushed.
+# The release has the provider jar, its SBOM (CycloneDX JSON) and the SHA-256 checksums of both files.
+# The release notes are the section of Changelog.md for the version of the tag.
+# As in build.yml, the workflow builds and installs the java-client submodule first, because the
+# privacyidea-java-client dependency is not on a public Maven repository.
+#
+# To release the version 1.9.0:
+# 1. Set the version in pom.xml to 1.9.0.
+# 2. Rename the heading "### Unreleased" in Changelog.md to "### v1.9.0 - <date>".
+# 3. Merge these changes. Then tag the merge commit with v1.9.0, and push the tag.
 
 name: Release
 
@@ -12,54 +18,92 @@ on:
 permissions:
   contents: read
 
+# One run at a time for each tag. A second push of the same tag waits for the first run.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    name: Build and publish the release
     runs-on: ubuntu-latest
     permissions:
-      contents: write # needed to create the release and upload assets
+      contents: write # to create the release and upload its files
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v4
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5.6.0
         with:
           distribution: temurin
           java-version: '17'
-          # No Maven cache here: a release build must not restore a cache that a lower-privilege
-          # workflow (e.g. build.yml on pull_request) could have poisoned. See zizmor cache-poisoning.
+          # No Maven cache: a release build must not restore a cache that a workflow with fewer
+          # permissions can write, for example build.yml for a pull request (zizmor: cache-poisoning).
 
-      # Build and install the java-client into the local repo so the provider can resolve it.
-      - name: Build java-client (submodule)
-        run: mvn -B install --file java-client/pom.xml
-
-      - name: Build the provider
-        run: mvn -B package --file pom.xml
-
-      # Extract the changelog section for the tag (e.g. tag v1.8.0 -> "### v1.8.0 ..." block).
-      - name: Extract release notes
+      # The tag v1.9.0 releases the version 1.9.0 in pom.xml. A tag on another version stops here.
+      - name: Check that the tag matches the version in pom.xml
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          VER="${TAG#v}"
-          awk -v ver="$VER" '
-            $0 ~ "^### v?"ver"([^0-9]|$)" { f=1; next }
-            /^### / && f { exit }
-            f { print }
+          POM_VERSION=$(python3 -I -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version"))')
+          if [ "v$POM_VERSION" != "$TAG" ]; then
+            echo "::error::The tag $TAG does not match the version $POM_VERSION in pom.xml."
+            exit 1
+          fi
+
+      # The section starts at the heading "### v1.9.0 - <date>" or "### 1.9.0 - <date>" and ends at the next heading.
+      - name: Get the release notes from Changelog.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v version="${TAG#v}" '
+            /^### / {
+              if (found) exit
+              heading = substr($0, 5)
+              sub(/^v/, "", heading)
+              split(heading, words, " ")
+              if (words[1] == version) { found = 1; next }
+            }
+            found { print }
           ' Changelog.md > release-notes.md
-          if [ ! -s release-notes.md ]; then
-            echo "No changelog section found for $TAG" >> release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::Changelog.md has no section for $TAG. Add the heading '### $TAG - <date>'."
+            exit 1
           fi
           cat release-notes.md
 
-      - name: Create GitHub release
+      # install runs the tests of the java-client, and makes its jar and its SBOM
+      - name: Build and install the java-client (submodule)
+        run: mvn -B install --file java-client/pom.xml
+
+      # verify runs the tests of the provider, and makes the shaded jar and the SBOM
+      - name: Build and test the provider
+        run: mvn -B verify --file pom.xml
+
+      # The provider SBOM gets the libraries that the java-client bundles
+      - name: Collect the release files
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" \
-            target/PrivacyIDEA-Keycloak-Provider-*.jar \
+          VERSION="${TAG#v}"
+          mkdir dist
+          cp "target/PrivacyIDEA-Keycloak-Provider-$VERSION.jar" dist/
+          python3 -I .github/scripts/merge_client_sbom.py target/bom.json java-client/target/bom.json \
+            "dist/PrivacyIDEA-Keycloak-Provider-$VERSION.cdx.json"
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --verify-tag \
             --title "$TAG" \
             --notes-file release-notes.md
