@@ -52,4 +52,20 @@ public enum Mode
     {
         return mode.toLowerCase();
     }
+
+    /**
+     * @param value the mode as the page names it, for example "otp"
+     * @return the mode, or null for a value that this version does not know
+     */
+    static Mode fromValue(String value)
+    {
+        for (Mode m : values())
+        {
+            if (m.mode.equals(value))
+            {
+                return m;
+            }
+        }
+        return null;
+    }
 }

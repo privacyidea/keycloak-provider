@@ -207,16 +207,45 @@ function changeMode(newMode) {
     submitForm();
 }
 
-function submitForm() {
+// Puts the result of the script into the form. The form calls it on each submit, also after a click of a submit button.
+function setFormResult() {
     if (!window.location.origin) {
         window.location.origin = window.location.protocol + "//" + window.location.hostname + (window.location.port ? ':'
             + window.location.port : '');
     }
     formResult.origin = window.location.origin;
-    //console.log("Submit, formResult:");
-    //console.log(formResult);
     document.querySelector("#authenticationFormResult").value = JSON.stringify(formResult);
-    document.forms["kc-otp-login-form"].requestSubmit();
+}
+
+function submitForm() {
+    setFormResult();
+    const form = document.forms["kc-otp-login-form"];
+    // EdgeHTML and Internet Explorer have no requestSubmit. submit() sends the form without the submit event.
+    if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+    } else {
+        form.submit();
+    }
+}
+
+// The script ran to the end of the page. It shows the controls that need it, and the controls that also need WebAuthn
+// if the browser has WebAuthn. It hides the controls that are only for a page without the script. See privacyIDEA.ftl.
+function showScriptControls() {
+    const webAuthnAvailable = typeof window.PublicKeyCredential !== "undefined";
+    const scriptOnly = document.querySelectorAll(".pi-script");
+    for (let i = 0; i < scriptOnly.length; i++) {
+        scriptOnly[i].classList.remove("pi-script");
+    }
+    if (webAuthnAvailable) {
+        const webAuthnOnly = document.querySelectorAll(".pi-webauthn");
+        for (let i = 0; i < webAuthnOnly.length; i++) {
+            webAuthnOnly[i].classList.remove("pi-webauthn");
+        }
+    }
+    const noScript = document.querySelectorAll(".pi-no-script");
+    for (let i = 0; i < noScript.length; i++) {
+        noScript[i].style.display = "none";
+    }
 }
 
 function startPollingInBrowser(url, transactionId, resourcesPath) {

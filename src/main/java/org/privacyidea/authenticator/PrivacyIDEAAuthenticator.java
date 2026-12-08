@@ -78,9 +78,12 @@ import static org.privacyidea.PIConstants.AUTH_FORM_RESULT;
 import static org.privacyidea.PIConstants.PASSWORD;
 import static org.privacyidea.PIConstants.USERNAME;
 import static org.privacyidea.authenticator.Const.AUTH_FORM_DATA;
+import static org.privacyidea.authenticator.Const.FORM_CANCEL_ENROLLMENT;
 import static org.privacyidea.authenticator.Const.FORM_FILE_NAME;
+import static org.privacyidea.authenticator.Const.FORM_NEW_MODE;
 import static org.privacyidea.authenticator.Const.FORM_OTP;
 import static org.privacyidea.authenticator.Const.FORM_REMEMBER_DEVICE;
+import static org.privacyidea.authenticator.Const.FORM_SIGN_IN;
 import static org.privacyidea.authenticator.Const.MSG_AUTH_FAILED;
 import static org.privacyidea.authenticator.Const.MSG_INVALID_CREDENTIALS;
 import static org.privacyidea.authenticator.Const.MSG_PASSKEY_AUTH_FAILED;
@@ -603,6 +606,17 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             startStepAgain(context, "AuthenticationFormResult could not be parsed: " + t);
             return;
         }
+        // The buttons for a mode change and for the cancel of an enrollment are form fields, so they also work without
+        // JavaScript. The browser sends the field of the button that the user clicked.
+        if (formData.containsKey(FORM_NEW_MODE))
+        {
+            piFormResult.modeChanged = true;
+            piFormResult.newMode = Mode.fromValue(formData.getFirst(FORM_NEW_MODE));
+        }
+        if (formData.containsKey(FORM_CANCEL_ENROLLMENT))
+        {
+            piFormResult.enrollmentViaMultichallengeCancelled = true;
+        }
         // A mode that this version does not know gives null, so a mode change to it is no form of this step
         if (piFormResult.modeChanged && piFormResult.newMode == null)
         {
@@ -1079,12 +1093,15 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                                       && config.pollInBrowser() && StringUtil.isNotBlank(pushTransactionId);
         // The check of a push that privacyIDEA accepted in the poll
         boolean pushChecked = false;
+        // The push page polled, and the push is not answered yet
+        boolean pushPending = false;
         if (Mode.PUSH.equals(currentMode) || pollInBrowserAnswer)
         {
             // Poll for the transaction id to see if the challenge has been answered. A login without a push, for example
             // after privacyIDEA refused the check of its push, has nothing to poll.
             ChallengeStatus pollTransactionStatus = StringUtil.isBlank(pushTransactionId) ? ChallengeStatus.none
                                                                                           : privacyIDEA.pollTransaction(pushTransactionId);
+            pushPending = Mode.PUSH.equals(currentMode) && pollTransactionStatus == ChallengeStatus.pending;
             if (pollTransactionStatus == ChallengeStatus.accept)
             {
                 // If the challenge has been answered, finalize with a call to validate check
@@ -1261,7 +1278,10 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             // Fail
             if (currentMode.equals(Mode.PUSH))
             {
-                piForm.setErrorMessage(MSG_PUSH_NOT_VERIFIED);
+                // The push page sends itself again and shows its prompt. A click on its button, for example without
+                // JavaScript, polls once, so the page tells the user that the push is not answered yet.
+                piForm.setErrorMessage(pushPending && formData.containsKey(FORM_SIGN_IN) ? MSG_PUSH_PENDING
+                                                                                          : MSG_PUSH_NOT_VERIFIED);
                 context.challenge(createForm(kcForm, piForm));
             }
             else if (response == null)

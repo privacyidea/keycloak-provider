@@ -27,15 +27,26 @@
         <#-- Nor does a page that must not send itself, because the next request gets a refusal again, for example while
              brute force protection locks the user -->
         <#assign noDialogStart = pageHasError || authenticationForm.autoSubmitStopped>
-        <form id="kc-otp-login-form" onsubmit="submitForm();"
+        <#-- The page also works without JavaScript, or when its script cannot run to the end. The controls with the class
+             pi-script need the script, and the ones with pi-webauthn also need WebAuthn in the browser. They stay hidden
+             until the script shows them at the end of the page. The script hides the controls with pi-no-script. The
+             other controls are form fields, which the server reads without the script. -->
+        <#assign promptShown = !authenticationForm.errorMessage?has_content || authenticationForm.errorMessage == "push_auth_not_verified"
+                 || authenticationForm.errorMessage == "push_pending">
+        <#assign otpInputShown = !(["usernamepassword", "username", "push", "passkey", "passkeyonly"]?seq_contains(authenticationForm.mode))
+                 && !(authenticationForm.passkeyRegistration?has_content)>
+        <#assign otpButtonShown = authenticationForm.otpAvailable && !otpInputShown>
+        <#assign pushButtonShown = authenticationForm.pushAvailable && authenticationForm.mode != "push">
+        <#-- The form sends the result of the script with every submit, also after a click of a submit button. Without the
+             script, the field stays empty, and the server reads it as a result without data. -->
+        <form id="kc-otp-login-form" onsubmit="if (typeof setFormResult === 'function') { setFormResult(); }"
               class="${properties.kcFormClass!}"
               action="${url.loginAction}" method="post">
             <div class="${properties.kcFormGroupClass!}">
                 <div class="${properties.kcInputWrapperClass!}">
                     <!-- IMAGES AND PROMPTS -->
                     <!-- Show images if there is no error message, or if the push has not been accepted yet -->
-                    <#if !authenticationForm.errorMessage?has_content || authenticationForm.errorMessage == "push_auth_not_verified"
-                         || authenticationForm.errorMessage == "push_pending">
+                    <#if promptShown>
                         <#if authenticationForm.mode = "push" && !(authenticationForm.passkeyRegistration?has_content)>
                             <#if authenticationForm.pushImage?has_content>
                                 <div class="center-text">
@@ -74,16 +85,10 @@
                         <#if authenticationForm.errorMessage?has_content && authenticationForm.errorMessage == "push_pending">
                             <p style="color:red;">${msg('privacyidea.pushNotYetVerified')}</p>
                         </#if>
-                        <!-- ENROLLMENT LINK & CANCEL ENROLLMENT -->
+                        <!-- ENROLLMENT LINK. The button that cancels the enrollment is below the Sign In button. -->
                         <#if authenticationForm.enrollmentLink?has_content>
                             <a href="${authenticationForm.enrollmentLink}"
                                target="_blank">${msg('privacyidea.enrollmentLinkText')}</a>
-                        </#if>
-                        <#if authenticationForm.enrollViaMultichallengeOptional>
-                            <br>
-                            <input class="pf-v5-c-button pf-m-block" id="cancelEnrollment"
-                                   value="${msg('privacyidea.cancelEnrollment')}" name="cancelEnrollment"
-                                   type="button" onclick="cancelEnrollmentViaMc()"/>
                         </#if>
                     <#else>
                         <!-- ERROR MESSAGE -->
@@ -129,8 +134,7 @@
                         </div>
                     </#if>
                     <!-- OTP INPUT -->
-                    <#if !(["usernamepassword", "username", "push", "passkey", "passkeyonly"]?seq_contains(authenticationForm.mode))
-                    &&  !(authenticationForm.passkeyRegistration?has_content)>
+                    <#if otpInputShown>
                         <div class="${properties.kcContentWrapperClass!}">
                             <div class="${properties.kcLabelWrapperClass!}">
                                 <label for="otp"><span class="${properties.kcLabelClass!}">
@@ -155,7 +159,7 @@
                             registerPasskey("${authenticationForm.passkeyRegistration}");
                         </script>
                         </#if>
-                        <input class="pf-v5-c-button pf-m-primary pf-m-block" id="retryPasskeyRegistration"
+                        <input class="pf-v5-c-button pf-m-primary pf-m-block pi-webauthn" id="retryPasskeyRegistration"
                                value="${msg('privacyidea.passkeyRegisterRetryButton')}" name="retryPasskeyRegistration"
                                type="button" onclick="registerPasskey('${authenticationForm.passkeyRegistration}')"/>
                     </#if>
@@ -184,6 +188,19 @@
                     <input class="pf-v5-c-button pf-m-primary pf-m-block" name="login" id="kc-login"
                            type="submit" value="${msg('privacyidea.signIn')}"/>
                 </div>
+            <#elseif authenticationForm.mode = "push" && !(authenticationForm.passkeyRegistration?has_content)>
+                <!-- A push page that sends itself again needs no button. Without the script, each click polls the push once. -->
+                <div class="${properties.kcFormGroupClass!} pi-no-script">
+                    <input class="pf-v5-c-button pf-m-primary pf-m-block" name="login" id="pushConfirmButton"
+                           type="submit" value="${msg('privacyidea.pushConfirmButton')}"/>
+                </div>
+            </#if>
+            <#-- After Sign In, because Enter in the OTP field clicks the first submit button of the form -->
+            <#if promptShown && authenticationForm.enrollViaMultichallengeOptional>
+                <div class="${properties.kcFormGroupClass!}">
+                    <button class="pf-v5-c-button pf-m-block" id="cancelEnrollment" name="cancelEnrollment" value="true"
+                            type="submit">${msg('privacyidea.cancelEnrollment')}</button>
+                </div>
             </#if>
 
             <!-- AuthenticationFormResult: JSON of that class with the data that has to be passed back -->
@@ -195,8 +212,8 @@
             <#if !authenticationForm.disablePasskeyLogin>
                 <!-- Passkey Button: Initiate passkey login by getting a challenge -->
             <#if !authenticationForm.passkeyRegistration?has_content && authenticationForm.firstStep>
-                <div class="${properties.kcFormGroupClass!}">
-                    <input class="pf-v5-c-button pf-m-block" type="button"
+                <div class="${properties.kcFormGroupClass!} pi-webauthn">
+                    <input class="pf-v5-c-button pf-m-block pi-webauthn" type="button"
                            name="passkeyInitiateButton" id="passkeyInitiateButton" onclick="requestPasskeyLogin()"
                            value="${msg('privacyidea.passkeyInitiateButton')}"/>
                 </div>
@@ -206,11 +223,11 @@
                      start the passkey dialog by itself. -->
             <#if authenticationForm.passkeyChallenge?has_content>
 
-            <input class="pf-v5-c-button pf-m-primary pf-m-block" id="retryPasskeyAuthentication"
+            <input class="pf-v5-c-button pf-m-primary pf-m-block pi-webauthn" id="retryPasskeyAuthentication"
                    value="${dialogAutoStart?then(msg('privacyidea.passkeyRetryButton'), msg('privacyidea.passkeyInitiateButton'))}"
                    name="retryPasskeyAuthentication" type="button"
                    onclick="passkeyAuthentication('${authenticationForm.passkeyChallenge}', '${authenticationForm.mode}')"/>
-            <input class="pf-v5-c-button pf-m-block" id="resetAuthentication"
+            <input class="pf-v5-c-button pf-m-block pi-script" id="resetAuthentication"
                    value="${msg('privacyidea.resetLogin')}" name="resetAuthentication" type="button"
                    onclick="authenticationReset()"/>
             </#if>
@@ -258,7 +275,7 @@
                      || authenticationForm.enrollViaMultichallenge>
                 <#-- The other login options with their WebAuthn button do not show on this page. This button starts
                      WebAuthn after the remember device box, after a cancel, or after a passkey dialog -->
-                <input class="pf-v5-c-button pf-m-block" id="webAuthnStartButton" type="button"
+                <input class="pf-v5-c-button pf-m-block pi-webauthn" id="webAuthnStartButton" type="button"
                        onclick="webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}')"
                        value="${msg('privacyidea.webauthnButton')}"/>
                 </#if>
@@ -268,7 +285,7 @@
                  itself, a button starts it. -->
             <#if authenticationForm.mode = "passkeyonly" && !authenticationForm.passkeyRegistration?has_content>
                 <#if noDialogStart>
-                    <input class="pf-v5-c-button pf-m-primary pf-m-block" id="retryPasskeyLogin"
+                    <input class="pf-v5-c-button pf-m-primary pf-m-block pi-webauthn" id="retryPasskeyLogin"
                            name="retryPasskeyLogin" type="button" onclick="requestPasskeyLogin()"
                            value="${msg('privacyidea.passkeyRetryButton')}"/>
                 <#else>
@@ -279,33 +296,31 @@
             <!-- OTHER LOGIN OPTIONS DIV -->
             <#if !authenticationForm.firstStep && !authenticationForm.passkeyChallenge?has_content && authenticationForm.mode != "passkeyonly"
             && !authenticationForm.passkeyRegistration?has_content && !authenticationForm.enrollViaMultichallenge>
-                <div id="alternateToken" class="${properties.kcFormButtonsClass!}">
+                <div id="alternateToken" class="${properties.kcFormButtonsClass!}<#if !otpButtonShown && !pushButtonShown> pi-script</#if>">
                     <h3 id="alternateTokenHeader">${msg('privacyidea.alternateLoginOptions')}</h3>
                     <!-- Passkey Button: Initiate passkey login by getting a challenge -->
                     <#if !authenticationForm.disablePasskeyLogin && !authenticationForm.passkeyRegistration?has_content
                     && !authenticationForm.firstStep>
-                        <div class="${properties.kcFormGroupClass!}">
-                            <input class="pf-v5-c-button pf-m-block" type="button"
+                        <div class="${properties.kcFormGroupClass!} pi-webauthn">
+                            <input class="pf-v5-c-button pf-m-block pi-webauthn" type="button"
                                    name="passkeyInitiateButton" id="passkeyInitiateButton"
                                    onclick="requestPasskeyLogin()"
                                    value="${msg('privacyidea.passkeyInitiateButton')}"/>
                         </div>
                     </#if>
-                    <!-- OTP Button -->
-                    <#if authenticationForm.otpAvailable && authenticationForm.mode != "otp">
-                        <input class="pf-v5-c-button pf-m-block" id="otpButton"
-                               name="otpButton" onclick="changeMode('otp')"
-                               type="button" value="${msg('privacyidea.otpButton')}"/>
+                    <!-- OTP Button: only on a page without the OTP field -->
+                    <#if otpButtonShown>
+                        <button class="pf-v5-c-button pf-m-block" id="otpButton" name="newMode" value="otp"
+                                type="submit">${msg('privacyidea.otpButton')}</button>
                     </#if>
                     <!-- Push Button -->
-                    <#if authenticationForm.pushAvailable && authenticationForm.mode != "push">
-                        <input class="pf-v5-c-button pf-m-block" id="pushButton"
-                               name="pushButton" onclick="changeMode('push')"
-                               type="button" value="${msg('privacyidea.pushButton')}"/>
+                    <#if pushButtonShown>
+                        <button class="pf-v5-c-button pf-m-block" id="pushButton" name="newMode" value="push"
+                                type="submit">${msg('privacyidea.pushButton')}</button>
                     </#if>
                     <!-- WebAuthn Button -->
                     <#if authenticationForm.webAuthnSignRequest?has_content>
-                        <input class="pf-v5-c-button pf-m-block" id="webAuthnButton"
+                        <input class="pf-v5-c-button pf-m-block pi-webauthn" id="webAuthnButton"
                                onclick="webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}')"
                                name="webauthnButton" type="button"
                                value="${msg('privacyidea.webauthnButton')}"/>
@@ -313,6 +328,8 @@
                 </div>
             </#if>
             <script>
+                // The script ran to the end: show the controls that need it
+                showScriptControls();
                 // If none of the buttons of the "other login options" are shown, hide the whole div with the text
                 // This is easier than having a huge check for the div, as each button can have its own logic
                 setLoginOptionsVisibility();
