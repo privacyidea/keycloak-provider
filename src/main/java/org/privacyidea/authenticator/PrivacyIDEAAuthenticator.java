@@ -119,7 +119,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
     private final Logger logger = Logger.getLogger(PrivacyIDEAAuthenticator.class);
     private final Util util;
     private final EntraIdTokenHintVerifier entraIdTokenHintVerifier;
-    // Package-private so that tests can put a Pair with a mocked PrivacyIDEA for a realm
+    // One Pair for each provider configuration, see instanceKey. Package-private so that tests can put a Pair with a
+    // mocked PrivacyIDEA.
     final ConcurrentHashMap<String, Pair> piInstanceMap = new ConcurrentHashMap<>();
     private final Gson gson = new Gson();
     private boolean logEnabled = false;
@@ -175,17 +176,14 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
 
     /**
-     * Create new instances of PrivacyIDEA and the Configuration, if it does not exist yet.
-     * Also adds them to the instance map.
+     * Get the privacyIDEA instance and the configuration for the provider configuration of this login. Make new ones if
+     * there are none yet, or if an admin changed the settings.
      *
      * @param context for authentication flow
-     * @return the privacyIDEA instance and configuration of the realm, or null if the configuration is missing or
-     * invalid
+     * @return the privacyIDEA instance and configuration, or null if the configuration is missing or invalid
      */
-    private Pair loadConfiguration(final AuthenticationFlowContext context)
+    Pair loadConfiguration(final AuthenticationFlowContext context)
     {
-        // Get the configuration and privacyIDEA instance for the current realm
-        // If none is found or the configuration has changed, create a new one
         final String kcRealm = context.getRealm().getName();
         if (context.getAuthenticatorConfig() == null || context.getAuthenticatorConfig().getConfig() == null)
         {
@@ -194,53 +192,91 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                          "authentication flow. Every login of this realm fails until then.");
             return null;
         }
-        final Pair currentPair = piInstanceMap.get(kcRealm);
-        final int incomingHash = context.getAuthenticatorConfig().getConfig().hashCode();
-        if (currentPair == null || incomingHash != currentPair.configuration().configHash())
+        final Map<String, String> configMap = context.getAuthenticatorConfig().getConfig();
+        final String key = instanceKey(context);
+        final Pair currentPair = piInstanceMap.get(key);
+        if (currentPair != null && currentPair.configuration().madeFrom(configMap))
         {
-            log("Creating new privacyIDEA instance for realm " + kcRealm);
-            final Map<String, String> configMap = context.getAuthenticatorConfig().getConfig();
-            Configuration config = new Configuration(configMap);
-            String fullUserAgent = util.buildUserAgent(PLUGIN_USER_AGENT);
-            PrivacyIDEA privacyIDEA;
-            try
-            {
-                privacyIDEA = PrivacyIDEA.newBuilder(config.serverURL(), fullUserAgent)
-                                         .verifySSL(config.sslVerify())
-                                         .logger(this)
-                                         .realm(config.realm())
-                                         .serviceAccount(config.serviceAccountName(), config.serviceAccountPass())
-                                         .serviceRealm(config.serviceAccountRealm())
-                                         .apiKey(config.apiKey())
-                                         .httpTimeoutMs(config.httpTimeoutMs())
-                                         .build();
-            }
-            catch (IllegalArgumentException e)
-            {
-                // Logged also without "Enable Logging": every login of the realm fails until an admin fixes the setting.
-                // The message of the java-client names the setting, never its value.
-                logger.error("The privacyIDEA configuration of realm " + kcRealm + " is invalid: " + e.getMessage() +
-                             ". Check the settings 'PrivacyIDEA URL' and 'API Key'. Every login of this realm fails until then.");
-                return null;
-            }
-
-            // Close the old privacyIDEA instance to shut down the thread pool before replacing it in the map
-            if (currentPair != null)
-            {
-                try
-                {
-                    currentPair.privacyIDEA().close();
-                }
-                catch (IOException e)
-                {
-                    error("Failed to close privacyIDEA instance!");
-                }
-            }
-            Pair pair = new Pair(privacyIDEA, config, new RememberDevice(config, this));
-            piInstanceMap.put(kcRealm, pair);
+            return currentPair;
         }
 
-        return piInstanceMap.get(kcRealm);
+        // Made outside of the map, because with a service account, the new instance sends the /auth request
+        log("Creating new privacyIDEA instance for realm " + kcRealm);
+        Configuration config = new Configuration(configMap);
+        PrivacyIDEA privacyIDEA;
+        try
+        {
+            privacyIDEA = newPrivacyIDEA(config);
+        }
+        catch (IllegalArgumentException e)
+        {
+            // Logged also without "Enable Logging": every login of the realm fails until an admin fixes the setting.
+            // The message of the java-client names the setting, never its value.
+            logger.error("The privacyIDEA configuration of realm " + kcRealm + " is invalid: " + e.getMessage() +
+                         ". Check the settings 'PrivacyIDEA URL' and 'API Key'. Every login of this realm fails until then.");
+            return null;
+        }
+        final Pair newPair = new Pair(privacyIDEA, config, new RememberDevice(config, this));
+
+        // Logins at the same time can each make a new instance. Only one goes into the map, and the provider closes the
+        // others and the replaced one. An instance that is not closed keeps its thread for the JWT refresh forever.
+        final Pair[] unused = new Pair[1];
+        final Pair kept = piInstanceMap.compute(key, (k, existing) ->
+        {
+            if (existing != null && existing.configuration().madeFrom(configMap))
+            {
+                unused[0] = newPair;
+                return existing;
+            }
+            unused[0] = existing;
+            return newPair;
+        });
+        if (unused[0] != null)
+        {
+            try
+            {
+                unused[0].privacyIDEA().close();
+            }
+            catch (IOException e)
+            {
+                error("Failed to close privacyIDEA instance!");
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * The key of the instance map. Each provider configuration has its own privacyIDEA instance, because a realm can
+     * have more than one privacyIDEA step with different settings, for example in the browser flow and in the direct
+     * grant flow. The key uses IDs and not names, because an admin can rename a realm.
+     *
+     * @param context for authentication flow, with a provider configuration
+     * @return the key of the privacyIDEA instance for this provider configuration
+     */
+    static String instanceKey(AuthenticationFlowContext context)
+    {
+        return context.getRealm().getId() + "/" + context.getAuthenticatorConfig().getId();
+    }
+
+    /**
+     * Make a privacyIDEA instance. With a service account, the instance sends the /auth request before it returns.
+     * Tests replace this method.
+     *
+     * @param config the configuration of the provider
+     * @return a new privacyIDEA instance
+     * @throws IllegalArgumentException if the java-client refuses a setting
+     */
+    PrivacyIDEA newPrivacyIDEA(Configuration config)
+    {
+        return PrivacyIDEA.newBuilder(config.serverURL(), util.buildUserAgent(PLUGIN_USER_AGENT))
+                          .verifySSL(config.sslVerify())
+                          .logger(this)
+                          .realm(config.realm())
+                          .serviceAccount(config.serviceAccountName(), config.serviceAccountPass())
+                          .serviceRealm(config.serviceAccountRealm())
+                          .apiKey(config.apiKey())
+                          .httpTimeoutMs(config.httpTimeoutMs())
+                          .build();
     }
 
     /**

@@ -2868,7 +2868,7 @@ public class PrivacyIDEAAuthenticatorTest
             when(authenticationSession.getAuthNote(Const.NOTE_PASSWORD_CHECKED)).thenReturn(RD_USER_ID);
 
             assertEquals(String.valueOf(locked), !locked,
-                         authenticator.rememberDeviceAllowed(context, authenticator.piInstanceMap.get("test"), new HashMap<>()));
+                         authenticator.rememberDeviceAllowed(context, authenticator.piInstanceMap.get(PrivacyIDEAAuthenticator.instanceKey(context)), new HashMap<>()));
         }
     }
 
@@ -3133,7 +3133,7 @@ public class PrivacyIDEAAuthenticatorTest
         AuthenticationForm piForm = new AuthenticationForm(new Configuration(Map.of()));
         piForm.setMode(Mode.OTP);
 
-        authenticator.addPasskeyMediation(context, authenticator.piInstanceMap.get("test"), piForm);
+        authenticator.addPasskeyMediation(context, authenticator.piInstanceMap.get(PrivacyIDEAAuthenticator.instanceKey(context)), piForm);
 
         verify(privacyIDEA, never()).validateInitialize(anyString());
         assertNull(piForm.getPasskeyMediationChallenge());
@@ -3369,7 +3369,7 @@ public class PrivacyIDEAAuthenticatorTest
         RememberDevice rememberDevice = new RememberDevice(config, authenticator);
         rememberDevice.cacheServerCapability(Boolean.TRUE);
         PrivacyIDEA privacyIDEA = mock(PrivacyIDEA.class);
-        authenticator.piInstanceMap.put("test", new Pair(privacyIDEA, config, rememberDevice));
+        authenticator.piInstanceMap.put(PrivacyIDEAAuthenticator.instanceKey(context), new Pair(privacyIDEA, config, rememberDevice));
 
         KeycloakSession session = mock(KeycloakSession.class);
         KeycloakContext keycloakContext = mock(KeycloakContext.class);

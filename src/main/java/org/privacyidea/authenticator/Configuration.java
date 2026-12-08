@@ -88,7 +88,9 @@ public class Configuration
     private final boolean pollInBrowser;
     private final String pollInBrowserUrl;
     private final List<Integer> pollingInterval = new ArrayList<>();
-    private final int configHash;
+    // A copy of the settings that this configuration was made from. A hash is not enough to find a change, because two
+    // different settings can have the same hash.
+    private final Map<String, String> settings;
     private final Map<String, String> customHeaders = new HashMap<>();
     private final int httpTimeoutMs;
     static final int DEFAULT_HTTP_TIMEOUT_MS = 10000;
@@ -106,7 +108,7 @@ public class Configuration
 
     public Configuration(Map<String, String> configMap)
     {
-        this.configHash = configMap.hashCode();
+        this.settings = new HashMap<>(configMap);
         // The java-client also removes the spaces, and the URL for Poll in Browser must be the same
         this.serverURL = configMap.get(CONFIG_SERVER) == null ? null : configMap.get(CONFIG_SERVER).trim();
         this.realm = configMap.get(CONFIG_REALM) == null ? "" : configMap.get(CONFIG_REALM);
@@ -214,9 +216,13 @@ public class Configuration
         return DEFAULT_HTTP_TIMEOUT_MS;
     }
 
-    int configHash()
+    /**
+     * @param configMap the settings of a provider configuration
+     * @return true if this configuration was made from the same settings
+     */
+    boolean madeFrom(Map<String, String> configMap)
     {
-        return configHash;
+        return settings.equals(configMap);
     }
 
     String serverURL()
