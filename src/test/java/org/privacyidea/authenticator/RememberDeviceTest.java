@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -60,6 +61,13 @@ public class RememberDeviceTest
     {
         // NewCookie needs a JAX-RS implementation, which Keycloak provides at runtime but the tests do not have
         RuntimeDelegate.setInstance(mock(RuntimeDelegate.class));
+    }
+
+    @AfterClass
+    public static void resetJaxRs()
+    {
+        // Other test classes in the same JVM must not get the mock
+        RuntimeDelegate.setInstance(null);
     }
 
     @Before
@@ -114,6 +122,40 @@ public class RememberDeviceTest
     }
 
     @Test
+    public void loginsThatWaitForAProbeUseItsAnswer() throws Exception
+    {
+        // The first login probes, and privacyIDEA answers only after the second login asked too
+        RememberDevice rd = rememberDevice(true, "key");
+        java.util.concurrent.CountDownLatch probeStarted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch answer = new java.util.concurrent.CountDownLatch(1);
+        when(privacyIDEA.getRememberDeviceCapability(anyMap())).thenAnswer(invocation -> {
+            probeStarted.countDown();
+            answer.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return Boolean.TRUE;
+        });
+        boolean[] results = new boolean[2];
+        Thread first = new Thread(() -> results[0] = rd.isServerCapable(privacyIDEA, new HashMap<>()));
+        Thread second = new Thread(() -> results[1] = rd.isServerCapable(privacyIDEA, new HashMap<>()));
+        first.start();
+        assertTrue(probeStarted.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        second.start();
+        // The second login waits, either for the probe of the first one or in a probe of its own
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (second.getState() != Thread.State.BLOCKED && second.getState() != Thread.State.WAITING
+               && second.getState() != Thread.State.TIMED_WAITING && System.currentTimeMillis() < deadline)
+        {
+            Thread.onSpinWait();
+        }
+        answer.countDown();
+        first.join(10_000);
+        second.join(10_000);
+
+        assertTrue(results[0]);
+        assertTrue(results[1]);
+        verify(privacyIDEA, times(1)).getRememberDeviceCapability(anyMap());
+    }
+
+    @Test
     public void inconclusiveCapabilityFailsClosedAndIsRetriedLater()
     {
         RememberDevice rd = rememberDevice(true, "key");
@@ -129,8 +171,9 @@ public class RememberDeviceTest
     }
 
     @Test
-    public void inconclusiveProbeKeepsEarlierAnswer()
+    public void inconclusiveProbeRemovesEarlierAnswer()
     {
+        // An unclear state fails closed: after a probe without an answer, also an earlier true turns remember device off
         when(privacyIDEA.getRememberDeviceCapability(anyMap())).thenReturn(null);
         RememberDevice capable = rememberDevice(true, "key");
         capable.cacheServerCapability(Boolean.TRUE);
@@ -138,9 +181,16 @@ public class RememberDeviceTest
         notCapable.cacheServerCapability(Boolean.FALSE);
         now.addAndGet(RememberDevice.CAPABILITY_TTL_MILLIS);
 
-        assertTrue(capable.isServerCapable(privacyIDEA, new HashMap<>()));
+        assertFalse(capable.isServerCapable(privacyIDEA, new HashMap<>()));
         assertFalse(notCapable.isServerCapable(privacyIDEA, new HashMap<>()));
         verify(privacyIDEA, times(2)).getRememberDeviceCapability(anyMap());
+
+        // The next probe comes after the retry delay, not with every login
+        assertFalse(capable.isServerCapable(privacyIDEA, new HashMap<>()));
+        verify(privacyIDEA, times(2)).getRememberDeviceCapability(anyMap());
+        now.addAndGet(RememberDevice.CAPABILITY_UNKNOWN_TTL_MILLIS);
+        when(privacyIDEA.getRememberDeviceCapability(anyMap())).thenReturn(Boolean.TRUE);
+        assertTrue(capable.isServerCapable(privacyIDEA, new HashMap<>()));
     }
 
     @Test
@@ -226,6 +276,44 @@ public class RememberDeviceTest
         assertEquals("/realms/master/", cookiePath("https://kc.example/", "master"));
         assertEquals("/auth/realms/my%20realm/", cookiePath("https://kc.example/auth", "my realm"));
         assertEquals("/realms/B%C3%BCro%25/", cookiePath("https://kc.example/", "Büro%"));
+    }
+
+    @Test
+    public void onlyCookieOctetsOfRfc6265AreAValidValue()
+    {
+        // privacyIDEA's value: URL-safe base64, a colon and a counter
+        assertTrue(RememberDevice.isValidCookieValue("Ab9_-xYz:12"));
+        assertTrue(RememberDevice.isValidCookieValue("!#$%&'()*+-./:<=>?@[]^_`{|}~"));
+        String[] invalid = {null, "", " ", "a b", "a\"b", "a,b", "a;b", "a\\b", "s\u00e9rie", "a\u007fb", "a\tb", "a\r\nb"};
+        for (String value : invalid)
+        {
+            assertFalse(String.valueOf(value), RememberDevice.isValidCookieValue(value));
+        }
+    }
+
+    @Test
+    public void plainHttpIsAnHttpRequestToAHostOtherThanLocalhost()
+    {
+        // request URI (null: none), expected
+        Object[][] table = {
+                {"http://kc.example/realms/test/", true},
+                {"HTTP://kc.example/realms/test/", true},
+                {"http://10.0.0.1:8080/realms/test/", true},
+                {"https://kc.example/realms/test/", false},
+                {"http://localhost:8080/realms/test/", false},
+                {"http://127.0.0.1:8080/realms/test/", false},
+                {"http://[::1]:8080/realms/test/", false},
+                {null, false},
+        };
+        for (Object[] row : table)
+        {
+            AuthenticationFlowContext context = mock(AuthenticationFlowContext.class);
+            UriInfo uriInfo = mock(UriInfo.class);
+            when(uriInfo.getRequestUri()).thenReturn(row[0] == null ? null : URI.create((String) row[0]));
+            when(context.getUriInfo()).thenReturn(uriInfo);
+            assertEquals(String.valueOf(row[0]), row[1], RememberDevice.isPlainHttp(context));
+        }
+        assertFalse(RememberDevice.isPlainHttp(mock(AuthenticationFlowContext.class)));
     }
 
     private static String cookiePath(String baseUri, String realmName)

@@ -20,6 +20,7 @@
 package org.privacyidea.authenticator;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import org.keycloak.utils.StringUtil;
 
 /**
@@ -59,6 +60,12 @@ public class AuthenticationForm
     // Display only: the server decides with auth notes whether the opt-in is sent, as this form comes back from the browser
     private boolean rememberDeviceOffered = false;
     private boolean rememberDeviceChecked = false;
+    // Display only: a click of the user opened this page (passkey button or mode button). Then the WebAuthn or passkey
+    // dialog starts by itself also next to the remember device box, because the user could tick the box before the click.
+    private boolean dialogRequested = false;
+    // Display only: the request of this page was refused, and the next request gets the same answer. Then the page does
+    // not send itself again (push reload, Poll in Browser), and a click of the user continues the login.
+    private boolean autoSubmitStopped = false;
 
     public AuthenticationForm(Configuration configuration)
     {
@@ -251,9 +258,20 @@ public class AuthenticationForm
         return new Gson().toJson(this);
     }
 
+    /**
+     * @param json the form that the browser sent back
+     * @return the form, or null for an empty or a broken form
+     */
     public static AuthenticationForm fromJson(String json)
     {
-        return new Gson().fromJson(json, AuthenticationForm.class);
+        try
+        {
+            return new Gson().fromJson(json, AuthenticationForm.class);
+        }
+        catch (JsonParseException e)
+        {
+            return null;
+        }
     }
 
     public boolean isChallengesTriggered()
@@ -354,5 +372,25 @@ public class AuthenticationForm
     public void setRememberDeviceChecked(boolean rememberDeviceChecked)
     {
         this.rememberDeviceChecked = rememberDeviceChecked;
+    }
+
+    public boolean isDialogRequested()
+    {
+        return dialogRequested;
+    }
+
+    public void setDialogRequested(boolean dialogRequested)
+    {
+        this.dialogRequested = dialogRequested;
+    }
+
+    public boolean isAutoSubmitStopped()
+    {
+        return autoSubmitStopped;
+    }
+
+    public void setAutoSubmitStopped(boolean autoSubmitStopped)
+    {
+        this.autoSubmitStopped = autoSubmitStopped;
     }
 }

@@ -244,10 +244,13 @@ function startPollingInBrowser(url, transactionId, resourcesPath) {
                 let data = e.data;
                 switch (data.status) {
                     case 'success':
+                        // Keycloak polls the push again. If it does not see the answer yet, it checks no empty OTP.
+                        formResult.pollInBrowserAnswered = true;
                         submitForm();
                         break;
                     case 'cancel':
                         formResult.pollInBrowserCancelled = true;
+                        formResult.pollInBrowserAnswered = true;
                         worker = undefined;
                         submitForm();
                         break;

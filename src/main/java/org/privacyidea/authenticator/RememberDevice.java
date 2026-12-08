@@ -24,6 +24,7 @@ import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
+import org.jboss.logging.Logger;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.utils.StringUtil;
 import org.privacyidea.IPILogger;
@@ -47,6 +48,8 @@ public class RememberDevice
     // so a down server does not delay every login by the HTTP timeout.
     static final long CAPABILITY_TTL_MILLIS = 15 * 60 * 1000L;
     static final long CAPABILITY_UNKNOWN_TTL_MILLIS = 2 * 60 * 1000L;
+    // For warnings that must show also without "Enable Logging", because the feature does not work without a fix
+    private static final Logger KEYCLOAK_LOG = Logger.getLogger(RememberDevice.class);
 
     private final Configuration config;
     private final IPILogger logger;
@@ -54,6 +57,8 @@ public class RememberDevice
     private volatile Boolean serverCapable;
     private volatile long capabilityResolvedAt;
     private volatile long capabilityProbedAt;
+    // One probe at a time. Thus logins that wait for it use its answer, and a slow probe never replaces a newer answer.
+    private final Object capabilityProbeLock = new Object();
 
     public RememberDevice(Configuration config, IPILogger logger)
     {
@@ -91,24 +96,36 @@ public class RememberDevice
         }
         if (!isCapabilityResolved())
         {
-            Boolean capability = privacyIDEA.getRememberDeviceCapability(headers);
-            cacheServerCapability(capability);
-            if (capability == null)
+            synchronized (capabilityProbeLock)
             {
-                logger.error("Remember device: could not get the capability from privacyIDEA (unreachable or older than 3.14). " +
-                             "Remember device stays inactive for now.");
-            }
-            else if (!capability)
-            {
-                logger.log("Remember device: privacyIDEA does not offer remember device to this API client. " +
-                           "Check the 'remember_device' policy in privacyIDEA.");
-            }
-            else
-            {
-                logger.log("Remember device: privacyIDEA offers remember device to this API client.");
+                // Another login can have probed while this one waited
+                if (!isCapabilityResolved())
+                {
+                    probeServerCapability(privacyIDEA, headers);
+                }
             }
         }
         return Boolean.TRUE.equals(serverCapable);
+    }
+
+    private void probeServerCapability(PrivacyIDEA privacyIDEA, Map<String, String> headers)
+    {
+        Boolean capability = privacyIDEA.getRememberDeviceCapability(headers);
+        cacheServerCapability(capability);
+        if (capability == null)
+        {
+            logger.error("Remember device: could not get the capability from privacyIDEA (unreachable or older than 3.14). " +
+                         "Remember device stays inactive for now.");
+        }
+        else if (!capability)
+        {
+            logger.log("Remember device: privacyIDEA does not offer remember device to this API client. " +
+                       "Check the 'remember_device' policy in privacyIDEA.");
+        }
+        else
+        {
+            logger.log("Remember device: privacyIDEA offers remember device to this API client.");
+        }
     }
 
     boolean isCapabilityResolved()
@@ -122,15 +139,16 @@ public class RememberDevice
     }
 
     /**
-     * Caches a capability answer. Null (inconclusive) only stamps the probe time and keeps an earlier answer.
+     * Caches a capability answer. Null (inconclusive) also removes an earlier answer, so remember device stays off until
+     * a later probe gets an answer. That probe comes after CAPABILITY_UNKNOWN_TTL_MILLIS.
      */
     void cacheServerCapability(Boolean capability)
     {
         long now = clock.getAsLong();
         capabilityProbedAt = now;
+        serverCapable = capability;
         if (capability != null)
         {
-            serverCapable = capability;
             capabilityResolvedAt = now;
         }
     }
@@ -153,6 +171,33 @@ public class RememberDevice
     }
 
     /**
+     * privacyIDEA builds the value from URL-safe base64, a colon and a counter. A value with a character that RFC 6265
+     * does not allow in a cookie value did not come from privacyIDEA, and it can break the Cookie header of the request
+     * to privacyIDEA (OkHttp refuses non-ASCII characters, and ';' or ',' would add other cookies).
+     *
+     * @return true if every character is a cookie-octet of RFC 6265
+     */
+    static boolean isValidCookieValue(String value)
+    {
+        if (value == null || value.isEmpty())
+        {
+            return false;
+        }
+        return value.chars().allMatch(c -> c == 0x21 || (c >= 0x23 && c <= 0x2B) || (c >= 0x2D && c <= 0x3A)
+                                           || (c >= 0x3C && c <= 0x5B) || (c >= 0x5D && c <= 0x7E));
+    }
+
+    /**
+     * Removes the cookie of this realm from the browser. A cookie that another host set for a parent domain stays,
+     * because this response can only remove the cookie with the realm's path on this host.
+     */
+    void clearBrowserCookie(AuthenticationFlowContext context)
+    {
+        context.getSession().getContext().getHttpResponse()
+               .setCookieIfAbsent(buildCookie(cookiePath(context), new CookieUpdate("", 0)));
+    }
+
+    /**
      * Applies privacyIDEA's Set-Cookie to the browser: stores a new or rotated value with privacyIDEA's Max-Age, or
      * removes the cookie if privacyIDEA cleared it. Without a pi_remember_device Set-Cookie the browser cookie is kept,
      * for example on a duplicate request within privacyIDEA's grace window or on a shared browser.
@@ -172,6 +217,12 @@ public class RememberDevice
             return;
         }
         String path = cookiePath(context);
+        if (!update.isClear() && isPlainHttp(context))
+        {
+            KEYCLOAK_LOG.warn("Remember device: Keycloak answers this request over HTTP. Browsers ignore the Secure cookie " +
+                              COOKIE_NAME + " on HTTP, so remember device does not work. Use HTTPS, or set the proxy " +
+                              "headers if a proxy ends TLS.");
+        }
         context.getSession().getContext().getHttpResponse().setCookieIfAbsent(buildCookie(path, update));
         if (update.isClear())
         {
@@ -181,6 +232,21 @@ public class RememberDevice
         {
             logger.log("Remember device: stored the cookie from privacyIDEA in the browser.");
         }
+    }
+
+    /**
+     * @return true if the browser sent this request over HTTP to a host other than localhost. Browsers store a Secure
+     * cookie from HTTP only for localhost.
+     */
+    static boolean isPlainHttp(AuthenticationFlowContext context)
+    {
+        URI requestUri = context.getUriInfo() == null ? null : context.getUriInfo().getRequestUri();
+        if (requestUri == null || !"http".equalsIgnoreCase(requestUri.getScheme()))
+        {
+            return false;
+        }
+        String host = requestUri.getHost();
+        return host == null || !(host.equals("localhost") || host.equals("127.0.0.1") || host.equals("[::1]"));
     }
 
     /**

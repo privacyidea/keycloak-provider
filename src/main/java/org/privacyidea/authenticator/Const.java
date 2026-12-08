@@ -40,9 +40,15 @@ final class Const
     static final String FORM_FILE_NAME = "privacyIDEA.ftl";
     static final String FORM_OTP = "otp";
 
+    // Keycloak 26.4 and later: the credential types that the login checked, as a JSON array (AuthenticationProcessor)
+    static final String NOTE_AUTHN_CREDENTIALS = "authn.credentials";
+    // Keycloak 26.3: the credential type that the last successful step reported (AuthenticationProcessor)
+    static final String NOTE_LAST_AUTHN_CREDENTIAL = "last.authn.credential";
     static final String NOTE_OTP_TRANSACTION_ID = "pi_otp_transaction_id";
     static final String NOTE_WEBAUTHN_TRANSACTION_ID = "pi_webauthn_transaction_id";
     static final String NOTE_PUSH_TRANSACTION_ID = "pi_push_transaction_id";
+    // The transaction of the enrollment that the last answer with challenges opened. A cancel of the enrollment sends only it.
+    static final String NOTE_ENROLLMENT_TRANSACTION_ID = "pi_enrollment_transaction_id";
     static final String NOTE_PASSKEY_TRANSACTION_ID = "pi_passkey_transaction_id";
     static final String NOTE_COUNTER = "authCounter";
     static final String NOTE_PASSKEY_REGISTRATION_SERIAL = "passkey_registration_serial";
@@ -82,6 +88,8 @@ final class Const
     static final String MSG_USER_NOT_FOUND = "User not found!";
     static final String MSG_PASSKEY_AUTH_FAILED = "passkey_authentication_failed";
     static final String MSG_PUSH_NOT_VERIFIED = "push_auth_not_verified";
+    // With Poll in Browser, a post without a credential found the push not answered yet. The page tells the user so.
+    static final String MSG_PUSH_PENDING = "push_pending";
     static final String MSG_AUTH_FAILED = "Authentication failed.";
     static final String MSG_PUSH_FAILED = "Push authentication failed. Please use a different token or restart the login.";
 

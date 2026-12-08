@@ -31,6 +31,7 @@ import org.keycloak.Config;
 import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.models.credential.PasswordCredentialModel;
 import org.keycloak.provider.ProviderConfigProperty;
 
 public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authentication.AuthenticatorFactory, org.keycloak.authentication.ConfigurableAuthenticatorFactory
@@ -386,10 +387,16 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
         return "privacyIDEA";
     }
 
+    /**
+     * The category tells Keycloak which credential this step checks. Keycloak 26.6 and later count a failed login for
+     * brute force protection only for the categories password, otp and recovery-authn-codes. The provider's own form
+     * checks the Keycloak password, so it is password. With otp, each wrong password also counts toward "Maximum
+     * Secondary Authentication Failures", which locks the user permanently.
+     */
     @Override
     public String getReferenceCategory()
     {
-        return "privacyIDEA";
+        return PasswordCredentialModel.TYPE;
     }
 
     @Override
