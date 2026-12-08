@@ -32,7 +32,6 @@
         <maven.compiler.target>17</maven.compiler.target>
         <keycloak.version>26.8.2</keycloak.version>
         <privacyidea.client.version>1.5.1</privacyidea.client.version>
-        <okhttp.version>4.12.0</okhttp.version>
         <jboss.logging.version>3.6.3.Final</jboss.logging.version>
         <jakarta.ws.rs.version>3.1.0</jakarta.ws.rs.version>
     </properties>
@@ -94,6 +93,26 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.1</version>
             </plugin>
+            <!-- The SBOM (CycloneDX JSON) of the jar. Keycloak gives the provided libraries, so the SBOM does not list
+                 them. The release workflow adds the libraries that the java-client bundles, see
+                 .github/scripts/merge_client_sbom.py. -->
+            <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+                <version>2.9.3</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>makeBom</goal>
+                        </goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <outputFormat>json</outputFormat>
+                    <includeProvidedScope>false</includeProvidedScope>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
     <dependencies>
@@ -137,11 +156,6 @@
             <artifactId>jboss-logging</artifactId>
             <version>${jboss.logging.version}</version>
             <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.squareup.okhttp3</groupId>
-            <artifactId>okhttp</artifactId>
-            <version>${okhttp.version}</version>
         </dependency>
         <dependency>
             <groupId>jakarta.ws.rs</groupId>
