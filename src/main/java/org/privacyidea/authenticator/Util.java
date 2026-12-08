@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.jboss.logging.Logger;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.common.Version;
 import org.keycloak.models.GroupModel;
@@ -25,6 +26,7 @@ import static org.privacyidea.authenticator.Const.ENTRAID_USER_AGENT;
 import static org.privacyidea.authenticator.Const.HEADER_ACCEPT_LANGUAGE;
 import static org.privacyidea.authenticator.Const.NOTE_ENTRAID_FLOW;
 import static org.privacyidea.authenticator.Const.TRUE;
+import static org.privacyidea.authenticator.Const.NOTE_ENROLLMENT_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_OTP_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_REGISTRATION_SERIAL;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_TRANSACTION_ID;
@@ -34,6 +36,8 @@ import static org.privacyidea.authenticator.Const.NOTE_WEBAUTHN_TRANSACTION_ID;
 
 public class Util
 {
+    // For configuration errors, which must show also without "Enable Logging"
+    private static final Logger KEYCLOAK_LOG = Logger.getLogger(Util.class);
     private final IPILogger logger;
 
     public Util(IPILogger logger)
@@ -74,6 +78,23 @@ public class Util
         }
         headers.putAll(config.customHeaders());
 
+        // The java-client throws for a header name or value with a character that a header does not allow, which would
+        // end the login with an error page instead of a failed request
+        headers.entrySet().removeIf(header -> {
+            if (!isValidHeaderName(header.getKey()))
+            {
+                KEYCLOAK_LOG.error("Header name '" + header.getKey() + "' has a character that a header name does not allow. " +
+                                   "The header is not sent. Check the setting 'Custom Headers'.");
+                return true;
+            }
+            if (isValidHeaderValue(header.getValue()))
+            {
+                return false;
+            }
+            logger.error("Header " + header.getKey() + " has a value with a control or non-ASCII character and is not forwarded.");
+            return true;
+        });
+
         // The User-Agent identifies the plugin to privacyIDEA and is overridden only by the EntraID switch.
         // The forwarded-headers feature is meant for headers added by network hardware (proxies/load balancers),
         // not the client's real User-Agent, so a forwarded or custom User-Agent must never clobber the plugin's
@@ -86,6 +107,22 @@ public class Util
             headers.put(HEADER_USER_AGENT, entraIdUserAgent);
         }
         return headers;
+    }
+
+    /**
+     * @return true if OkHttp accepts the name: not empty, and only the visible ASCII characters (no space)
+     */
+    static boolean isValidHeaderName(String name)
+    {
+        return name != null && !name.isEmpty() && name.chars().allMatch(c -> c > 0x20 && c < 0x7f);
+    }
+
+    /**
+     * @return true if OkHttp accepts the value: only tab and the printable ASCII characters
+     */
+    static boolean isValidHeaderValue(String value)
+    {
+        return value != null && value.chars().allMatch(c -> c == '\t' || (c >= 0x20 && c <= 0x7e));
     }
 
     /**
@@ -228,6 +265,19 @@ public class Util
         authForm.setChallengesTriggered(true);
         authForm.setEnrollViaMultichallengeOptional(response.isEnrollViaMultichallengeOptional);
         authForm.setEnrollViaMultichallenge(response.isEnrollViaMultichallenge);
+        // The link of the enrollment, for a user on a phone that cannot scan the QR code on its own screen. Only an answer that
+        // opens an enrollment has one. privacyIDEA 3.11 sends the link without the flag enroll_via_multichallenge.
+        authForm.setEnrollmentLink(StringUtil.isBlank(response.enrollmentLink) ? null : response.enrollmentLink);
+        // A cancel of the enrollment sends only the transaction of the enrollment that this answer opens. The notes of the
+        // other transactions can be older, for example the OTP challenge that the user answered before the enrollment.
+        if (response.isEnrollViaMultichallenge && StringUtil.isNotBlank(response.transactionID))
+        {
+            authenticationSession.setAuthNote(NOTE_ENROLLMENT_TRANSACTION_ID, response.transactionID);
+        }
+        else
+        {
+            authenticationSession.removeAuthNote(NOTE_ENROLLMENT_TRANSACTION_ID);
+        }
         Mode mode = Mode.OTP;
         String newOtpMessage = response.otpMessage();
 
@@ -265,13 +315,14 @@ public class Util
             }
         }
 
-        // Poll in browser
+        // Poll in browser. It is off in the configuration if the browser must not get its URL.
         if (config.pollInBrowser() && response.pushAvailable())
         {
             authForm.setTransactionId(response.pushTransactionId());
-            newOtpMessage = response.otpMessage() + ". " + response.pushMessage();
-            String url = config.pollInBrowserUrl().isEmpty() ? config.serverURL() : config.pollInBrowserUrl();
-            authForm.setPollInBrowserURL(url);
+            // Without an OTP challenge, the prompt is only that of the push
+            newOtpMessage = StringUtil.isBlank(response.otpMessage()) ? response.pushMessage()
+                                                                      : response.otpMessage() + ". " + response.pushMessage();
+            authForm.setPollInBrowserURL(config.pollInBrowserUrl());
         }
         // Push
         if (response.pushAvailable())
@@ -313,8 +364,10 @@ public class Util
                 logger.error("Preferred client mode " + response.preferredClientMode + " is not valid, defaulting to OTP.");
             }
         }
-        // Using poll in browser does not require push mode
-        if (mode.equals(Mode.PUSH) && config.pollInBrowser() && !authForm.isEnrollViaMultichallenge())
+        // Using poll in browser does not require push mode. A push enrollment keeps the push page with its QR code.
+        // privacyIDEA 3.11 marks the enrollment only with its link.
+        if (mode.equals(Mode.PUSH) && config.pollInBrowser() && !authForm.isEnrollViaMultichallenge()
+            && StringUtil.isBlank(authForm.getEnrollmentLink()))
         {
             mode = Mode.OTP;
         }
@@ -327,6 +380,11 @@ public class Util
         if (StringUtil.isNotBlank(response.pushTransactionId()))
         {
             authenticationSession.setAuthNote(NOTE_PUSH_TRANSACTION_ID, response.pushTransactionId());
+        }
+        else
+        {
+            // The page offers no push of an earlier answer, so nothing polls it
+            authenticationSession.removeAuthNote(NOTE_PUSH_TRANSACTION_ID);
         }
         if (StringUtil.isNotBlank(response.webAuthnTransactionId))
         {
@@ -354,9 +412,12 @@ public class Util
         if (response != null)
         {
             Mode previousMode = authForm.getMode();
+            boolean rememberDeviceOffered = authForm.isRememberDeviceOffered();
+            boolean rememberDeviceChecked = authForm.isRememberDeviceChecked();
             authForm = new AuthenticationForm(config);
             authForm.setMode(previousMode);
-            authForm.setEnrollmentLink(response.enrollmentLink);
+            authForm.setRememberDeviceOffered(rememberDeviceOffered);
+            authForm.setRememberDeviceChecked(rememberDeviceChecked);
             if (response.error != null)
             {
                 authForm.setErrorMessage(response.error.message);
@@ -375,13 +436,28 @@ public class Util
             else if (!response.authenticationSuccessful())
             {
                 // If the response is not successful, set the error message and restore the previous response to the authform
-                String previousResponseString = context.getAuthenticationSession().getAuthNote(NOTE_PREVIOUS_RESPONSE);
-                PIResponse previousResponse = PIResponse.fromJSON(previousResponseString);
-                authForm = challengesToForm(authForm, previousResponse, config, context);
-                authForm.setErrorMessage(response.message);
+                authForm = showEarlierChallenges(authForm, context, config);
+                // An error answer has its text in the error, a refusal in the message
+                authForm.setErrorMessage(response.error != null ? response.error.message : response.message);
             }
         }
         return authForm;
+    }
+
+    /**
+     * Shows the challenges of the last answer of privacyIDEA with challenges in this login again, for example after a refusal.
+     * They also set the notes of the push and the enrollment again, so the page offers what the notes name. A login without
+     * such an answer keeps the form as it is.
+     *
+     * @param authForm the page to show
+     * @param context  AuthenticationFlowContext
+     * @param config   Configuration
+     * @return the page with the challenges of the last answer, or the given page
+     */
+    AuthenticationForm showEarlierChallenges(AuthenticationForm authForm, AuthenticationFlowContext context, Configuration config)
+    {
+        String previous = context.getAuthenticationSession().getAuthNote(NOTE_PREVIOUS_RESPONSE);
+        return challengesToForm(authForm, StringUtil.isBlank(previous) ? null : PIResponse.fromJSON(previous), config, context);
     }
 
     Map<String, String> getAdditionalParamsFromContext(AuthenticationFlowContext context, Configuration config)

@@ -40,9 +40,15 @@ final class Const
     static final String FORM_FILE_NAME = "privacyIDEA.ftl";
     static final String FORM_OTP = "otp";
 
+    // Keycloak 26.4 and later: the credential types that the login checked, as a JSON array (AuthenticationProcessor)
+    static final String NOTE_AUTHN_CREDENTIALS = "authn.credentials";
+    // Keycloak 26.3: the credential type that the last successful step reported (AuthenticationProcessor)
+    static final String NOTE_LAST_AUTHN_CREDENTIAL = "last.authn.credential";
     static final String NOTE_OTP_TRANSACTION_ID = "pi_otp_transaction_id";
     static final String NOTE_WEBAUTHN_TRANSACTION_ID = "pi_webauthn_transaction_id";
     static final String NOTE_PUSH_TRANSACTION_ID = "pi_push_transaction_id";
+    // The transaction of the enrollment that the last answer with challenges opened. A cancel of the enrollment sends only it.
+    static final String NOTE_ENROLLMENT_TRANSACTION_ID = "pi_enrollment_transaction_id";
     static final String NOTE_PASSKEY_TRANSACTION_ID = "pi_passkey_transaction_id";
     static final String NOTE_COUNTER = "authCounter";
     static final String NOTE_PASSKEY_REGISTRATION_SERIAL = "passkey_registration_serial";
@@ -50,6 +56,16 @@ final class Const
     // Set when the current authentication originates from an EntraID (openid) request, so all privacyIDEA
     // requests in this flow use the EntraID User-Agent.
     static final String NOTE_ENTRAID_FLOW = "pi_entraid_flow";
+    // Remember device: set by the server when the checkbox may be offered in this login. The form state comes from the
+    // browser, so only this note decides whether the opt-in is sent to privacyIDEA.
+    static final String NOTE_REMEMBER_DEVICE_OFFERED = "pi_remember_device_offered";
+    // Set when this provider has checked the password on its own login form. Keycloak's PASSWORD_VALIDATED is only set
+    // by its own password forms, so a new run of authenticate() needs this note to keep remember device.
+    static final String NOTE_PASSWORD_CHECKED = "pi_password_checked";
+
+    // Remember device: checkbox on the privacyIDEA form and the opt-in parameter of /validate/check
+    static final String FORM_REMEMBER_DEVICE = "rememberDevice";
+    static final String PARAM_REQUEST_PERSISTENT_COOKIE = "request_persistent_cookie";
 
     // OpenID Connect constants
     static final String OPENID_PARAM_SCOPE = "scope";
@@ -72,6 +88,8 @@ final class Const
     static final String MSG_USER_NOT_FOUND = "User not found!";
     static final String MSG_PASSKEY_AUTH_FAILED = "passkey_authentication_failed";
     static final String MSG_PUSH_NOT_VERIFIED = "push_auth_not_verified";
+    // With Poll in Browser, a post without a credential found the push not answered yet. The page tells the user so.
+    static final String MSG_PUSH_PENDING = "push_pending";
     static final String MSG_AUTH_FAILED = "Authentication failed.";
     static final String MSG_PUSH_FAILED = "Push authentication failed. Please use a different token or restart the login.";
 
@@ -88,6 +106,7 @@ final class Const
     static final String CONFIG_TRIGGER_CHALLENGE = "pidotriggerchallenge";
     static final String CONFIG_SEND_STATIC_PASS = "pisendstaticpass";
     static final String CONFIG_PASSKEY_ONLY = "pipasskeyonly";
+    static final String CONFIG_PASSKEY_MEDIATION = "pipasskeymediation";
     static final String CONFIG_OTP_LENGTH = "piotplength";
     static final String CONFIG_SERVICE_PASS = "piservicepass";
     static final String CONFIG_SERVICE_ACCOUNT = "piserviceaccount";
@@ -106,4 +125,6 @@ final class Const
     static final String CONFIG_ENTRAID_USER_AGENT = "piEntraIdSeparateUserAgent";
     static final String CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION = "piDisableIdTokenHintVerification";
     static final String CONFIG_ENTRAID_AUDIENCE = "piEntraIdAudience";
+    static final String CONFIG_REMEMBER_DEVICE = "piRememberDevice";
+    static final String CONFIG_API_KEY = "piApiKey";
 }

@@ -25,9 +25,12 @@ self.addEventListener('message', function (e) {
                                             'status': 'success'
                                         });
                                         self.close();
-                                    } else if (resultJson['detail']['challenge_status'] === "declined") {
+                                    } else if (resultJson['detail']['challenge_status'] === "declined"
+                                               || resultJson['detail']['challenge_status'] === "cancelled") {
+                                        // The user declined or cancelled the push. The page sends itself, and the
+                                        // server polls to learn the answer.
                                         self.postMessage({
-                                            'message': 'Polling in browser: Authentication declined!',
+                                            'message': 'Polling in browser: Authentication declined or cancelled!',
                                             'status': 'cancel'
                                         });
                                         self.close();
