@@ -93,6 +93,26 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.1</version>
             </plugin>
+            <!-- The SBOM (CycloneDX JSON) of the jar. Keycloak gives the provided libraries, so the SBOM does not list
+                 them. The release workflow adds the libraries that the java-client bundles, see
+                 .github/scripts/merge_client_sbom.py. -->
+            <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+                <version>2.9.3</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>makeBom</goal>
+                        </goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <outputFormat>json</outputFormat>
+                    <includeProvidedScope>false</includeProvidedScope>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
     <dependencies>
