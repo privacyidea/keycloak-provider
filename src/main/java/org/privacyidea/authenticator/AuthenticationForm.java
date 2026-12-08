@@ -20,6 +20,7 @@
 package org.privacyidea.authenticator;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import org.keycloak.utils.StringUtil;
 
 /**
@@ -50,9 +51,21 @@ public class AuthenticationForm
     // from privacyIDEA) or the regular webauthn that has been triggered for the user explicitly.
     private String passkeyRegistration = null;
     private String passkeyChallenge = null;
+    // Challenge for the passkey autofill (conditional mediation) on the provider's own first form. Separate from
+    // passkeyChallenge, which starts the passkey dialog at once.
+    private String passkeyMediationChallenge = null;
     private boolean disablePasskeyLogin = false;
     private boolean isEnrollViaMultichallenge = false;
     private boolean isEnrollViaMultichallengeOptional = false;
+    // Display only: the server decides with auth notes whether the opt-in is sent, as this form comes back from the browser
+    private boolean rememberDeviceOffered = false;
+    private boolean rememberDeviceChecked = false;
+    // Display only: a click of the user opened this page (passkey button or mode button). Then the WebAuthn or passkey
+    // dialog starts by itself also next to the remember device box, because the user could tick the box before the click.
+    private boolean dialogRequested = false;
+    // Display only: the request of this page was refused, and the next request gets the same answer. Then the page does
+    // not send itself again (push reload, Poll in Browser), and a click of the user continues the login.
+    private boolean autoSubmitStopped = false;
 
     public AuthenticationForm(Configuration configuration)
     {
@@ -245,9 +258,20 @@ public class AuthenticationForm
         return new Gson().toJson(this);
     }
 
+    /**
+     * @param json the form that the browser sent back
+     * @return the form, or null for an empty or a broken form
+     */
     public static AuthenticationForm fromJson(String json)
     {
-        return new Gson().fromJson(json, AuthenticationForm.class);
+        try
+        {
+            return new Gson().fromJson(json, AuthenticationForm.class);
+        }
+        catch (JsonParseException e)
+        {
+            return null;
+        }
     }
 
     public boolean isChallengesTriggered()
@@ -278,6 +302,16 @@ public class AuthenticationForm
     public void setPasskeyChallenge(String passkeyChallenge)
     {
         this.passkeyChallenge = passkeyChallenge;
+    }
+
+    public String getPasskeyMediationChallenge()
+    {
+        return passkeyMediationChallenge;
+    }
+
+    public void setPasskeyMediationChallenge(String passkeyMediationChallenge)
+    {
+        this.passkeyMediationChallenge = passkeyMediationChallenge;
     }
 
     public String getEnrollmentLink()
@@ -318,5 +352,45 @@ public class AuthenticationForm
     public void setEnrollViaMultichallengeOptional(boolean enrollViaMultichallengeOptional)
     {
         isEnrollViaMultichallengeOptional = enrollViaMultichallengeOptional;
+    }
+
+    public boolean isRememberDeviceOffered()
+    {
+        return rememberDeviceOffered;
+    }
+
+    public void setRememberDeviceOffered(boolean rememberDeviceOffered)
+    {
+        this.rememberDeviceOffered = rememberDeviceOffered;
+    }
+
+    public boolean isRememberDeviceChecked()
+    {
+        return rememberDeviceChecked;
+    }
+
+    public void setRememberDeviceChecked(boolean rememberDeviceChecked)
+    {
+        this.rememberDeviceChecked = rememberDeviceChecked;
+    }
+
+    public boolean isDialogRequested()
+    {
+        return dialogRequested;
+    }
+
+    public void setDialogRequested(boolean dialogRequested)
+    {
+        this.dialogRequested = dialogRequested;
+    }
+
+    public boolean isAutoSubmitStopped()
+    {
+        return autoSubmitStopped;
+    }
+
+    public void setAutoSubmitStopped(boolean autoSubmitStopped)
+    {
+        this.autoSubmitStopped = autoSubmitStopped;
     }
 }

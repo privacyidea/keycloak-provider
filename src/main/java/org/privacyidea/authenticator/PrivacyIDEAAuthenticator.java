@@ -27,6 +27,7 @@
 package org.privacyidea.authenticator;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -35,6 +36,7 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -42,14 +44,27 @@ import java.util.stream.Stream;
 import org.jboss.logging.Logger;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.AuthenticationFlowError;
-import org.keycloak.authentication.AuthenticationFlowException;
+import org.keycloak.authentication.authenticators.browser.AbstractUsernameFormAuthenticator;
+import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
 import org.keycloak.common.VerificationException;
 import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.jose.jws.JWSInput;
+import org.keycloak.models.Constants;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.ModelDuplicateException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserCredentialModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.models.UserSessionModel;
+import org.keycloak.models.credential.OTPCredentialModel;
+import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.models.utils.KeycloakModelUtils;
+import org.keycloak.sessions.CommonClientSessionModel;
+import org.keycloak.protocol.LoginProtocol;
+import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+import org.keycloak.services.managers.AuthenticationManager;
+import org.keycloak.services.managers.AuthenticationSessionManager;
+import org.keycloak.services.messages.Messages;
 import org.keycloak.sessions.AuthenticationSessionModel;
 import org.keycloak.utils.StringUtil;
 import org.privacyidea.AuthenticationStatus;
@@ -64,34 +79,49 @@ import static org.privacyidea.PIConstants.PASSWORD;
 import static org.privacyidea.PIConstants.USERNAME;
 import static org.privacyidea.authenticator.Const.FORM_FILE_NAME;
 import static org.privacyidea.authenticator.Const.FORM_OTP;
+import static org.privacyidea.authenticator.Const.FORM_REMEMBER_DEVICE;
 import static org.privacyidea.authenticator.Const.MSG_AUTH_FAILED;
 import static org.privacyidea.authenticator.Const.MSG_INVALID_CREDENTIALS;
 import static org.privacyidea.authenticator.Const.MSG_PASSKEY_AUTH_FAILED;
 import static org.privacyidea.authenticator.Const.MSG_PUSH_FAILED;
 import static org.privacyidea.authenticator.Const.MSG_PUSH_NOT_VERIFIED;
+import static org.privacyidea.authenticator.Const.MSG_PUSH_PENDING;
 import static org.privacyidea.authenticator.Const.MSG_USERNAME_REQUIRED;
 import static org.privacyidea.authenticator.Const.MSG_USER_NOT_FOUND;
+import static org.privacyidea.authenticator.Const.NOTE_AUTHN_CREDENTIALS;
 import static org.privacyidea.authenticator.Const.NOTE_COUNTER;
 import static org.privacyidea.authenticator.Const.NOTE_ENTRAID_FLOW;
+import static org.privacyidea.authenticator.Const.NOTE_LAST_AUTHN_CREDENTIAL;
 import static org.privacyidea.authenticator.Const.NOTE_OTP_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_REGISTRATION_SERIAL;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_TRANSACTION_ID;
+import static org.privacyidea.authenticator.Const.NOTE_PASSWORD_CHECKED;
+import static org.privacyidea.authenticator.Const.NOTE_PREVIOUS_RESPONSE;
+import static org.privacyidea.authenticator.Const.NOTE_ENROLLMENT_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PUSH_TRANSACTION_ID;
+import static org.privacyidea.authenticator.Const.NOTE_REMEMBER_DEVICE_OFFERED;
 import static org.privacyidea.authenticator.Const.NOTE_WEBAUTHN_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.OPENID_CLAIM_ISSUER;
 import static org.privacyidea.authenticator.Const.OPENID_CLAIM_PREFERRED_USERNAME;
 import static org.privacyidea.authenticator.Const.OPENID_PARAM_ID_TOKEN_HINT;
 import static org.privacyidea.authenticator.Const.OPENID_PARAM_SCOPE;
 import static org.privacyidea.authenticator.Const.OPENID_VALUE;
+import static org.privacyidea.authenticator.Const.PARAM_REQUEST_PERSISTENT_COOKIE;
 import static org.privacyidea.authenticator.Const.PLUGIN_USER_AGENT;
 import static org.privacyidea.authenticator.Const.TRUE;
 
 public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Authenticator, IPILogger
 {
+    // Keycloak 26.3 and later: a success can report the credential type that the login checked
+    static final boolean SUCCESS_WITH_CREDENTIAL_TYPE = hasSuccessWithCredentialType(AuthenticationFlowContext.class);
+    // The flow path of a direct grant (the token endpoint with grant_type=password), as Keycloak sets it
+    static final String DIRECT_GRANT_FLOW_PATH = "token";
     private final Logger logger = Logger.getLogger(PrivacyIDEAAuthenticator.class);
     private final Util util;
     private final EntraIdTokenHintVerifier entraIdTokenHintVerifier;
-    private final ConcurrentHashMap<String, Pair> piInstanceMap = new ConcurrentHashMap<>();
+    // One Pair for each provider configuration, see instanceKey. Package-private so that tests can put a Pair with a
+    // mocked PrivacyIDEA.
+    final ConcurrentHashMap<String, Pair> piInstanceMap = new ConcurrentHashMap<>();
     private final Gson gson = new Gson();
     private boolean logEnabled = false;
 
@@ -146,50 +176,107 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
 
     /**
-     * Create new instances of PrivacyIDEA and the Configuration, if it does not exist yet.
-     * Also adds them to the instance map.
+     * Get the privacyIDEA instance and the configuration for the provider configuration of this login. Make new ones if
+     * there are none yet, or if an admin changed the settings.
      *
      * @param context for authentication flow
+     * @return the privacyIDEA instance and configuration, or null if the configuration is missing or invalid
      */
-    private Pair loadConfiguration(final AuthenticationFlowContext context)
+    Pair loadConfiguration(final AuthenticationFlowContext context)
     {
-        // Get the configuration and privacyIDEA instance for the current realm
-        // If none is found or the configuration has changed, create a new one
         final String kcRealm = context.getRealm().getName();
-        final Pair currentPair = piInstanceMap.get(kcRealm);
-        final int incomingHash = context.getAuthenticatorConfig().getConfig().hashCode();
-        if (currentPair == null || incomingHash != currentPair.configuration().configHash())
+        if (context.getAuthenticatorConfig() == null || context.getAuthenticatorConfig().getConfig() == null)
         {
-            log("Creating new privacyIDEA instance for realm " + kcRealm);
-            final Map<String, String> configMap = context.getAuthenticatorConfig().getConfig();
-            Configuration config = new Configuration(configMap);
-            String fullUserAgent = util.buildUserAgent(PLUGIN_USER_AGENT);
-            PrivacyIDEA privacyIDEA = PrivacyIDEA.newBuilder(config.serverURL(), fullUserAgent)
-                                                 .verifySSL(config.sslVerify())
-                                                 .logger(this)
-                                                 .realm(config.realm())
-                                                 .serviceAccount(config.serviceAccountName(), config.serviceAccountPass())
-                                                 .serviceRealm(config.serviceAccountRealm())
-                                                 .httpTimeoutMs(config.httpTimeoutMs())
-                                                 .build();
-
-            // Close the old privacyIDEA instance to shut down the thread pool before replacing it in the map
-            if (currentPair != null)
-            {
-                try
-                {
-                    currentPair.privacyIDEA().close();
-                }
-                catch (IOException e)
-                {
-                    error("Failed to close privacyIDEA instance!");
-                }
-            }
-            Pair pair = new Pair(privacyIDEA, config);
-            piInstanceMap.put(kcRealm, pair);
+            // Logged also without "Enable Logging": every login of the realm fails until an admin configures the step
+            logger.error("The privacyIDEA step in realm " + kcRealm + " has no configuration. Configure it in the " +
+                         "authentication flow. Every login of this realm fails until then.");
+            return null;
+        }
+        final Map<String, String> configMap = context.getAuthenticatorConfig().getConfig();
+        final String key = instanceKey(context);
+        final Pair currentPair = piInstanceMap.get(key);
+        if (currentPair != null && currentPair.configuration().madeFrom(configMap))
+        {
+            return currentPair;
         }
 
-        return piInstanceMap.get(kcRealm);
+        // Made outside of the map, because with a service account, the new instance sends the /auth request
+        log("Creating new privacyIDEA instance for realm " + kcRealm);
+        Configuration config = new Configuration(configMap);
+        PrivacyIDEA privacyIDEA;
+        try
+        {
+            privacyIDEA = newPrivacyIDEA(config);
+        }
+        catch (IllegalArgumentException e)
+        {
+            // Logged also without "Enable Logging": every login of the realm fails until an admin fixes the setting.
+            // The message of the java-client names the setting, never its value.
+            logger.error("The privacyIDEA configuration of realm " + kcRealm + " is invalid: " + e.getMessage() +
+                         ". Check the settings 'PrivacyIDEA URL' and 'API Key'. Every login of this realm fails until then.");
+            return null;
+        }
+        final Pair newPair = new Pair(privacyIDEA, config, new RememberDevice(config, this));
+
+        // Logins at the same time can each make a new instance. Only one goes into the map, and the provider closes the
+        // others and the replaced one. An instance that is not closed keeps its thread for the JWT refresh forever.
+        final Pair[] unused = new Pair[1];
+        final Pair kept = piInstanceMap.compute(key, (k, existing) ->
+        {
+            if (existing != null && existing.configuration().madeFrom(configMap))
+            {
+                unused[0] = newPair;
+                return existing;
+            }
+            unused[0] = existing;
+            return newPair;
+        });
+        if (unused[0] != null)
+        {
+            try
+            {
+                unused[0].privacyIDEA().close();
+            }
+            catch (IOException e)
+            {
+                error("Failed to close privacyIDEA instance!");
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * The key of the instance map. Each provider configuration has its own privacyIDEA instance, because a realm can
+     * have more than one privacyIDEA step with different settings, for example in the browser flow and in the direct
+     * grant flow. The key uses IDs and not names, because an admin can rename a realm.
+     *
+     * @param context for authentication flow, with a provider configuration
+     * @return the key of the privacyIDEA instance for this provider configuration
+     */
+    static String instanceKey(AuthenticationFlowContext context)
+    {
+        return context.getRealm().getId() + "/" + context.getAuthenticatorConfig().getId();
+    }
+
+    /**
+     * Make a privacyIDEA instance. With a service account, the instance sends the /auth request before it returns.
+     * Tests replace this method.
+     *
+     * @param config the configuration of the provider
+     * @return a new privacyIDEA instance
+     * @throws IllegalArgumentException if the java-client refuses a setting
+     */
+    PrivacyIDEA newPrivacyIDEA(Configuration config)
+    {
+        return PrivacyIDEA.newBuilder(config.serverURL(), util.buildUserAgent(PLUGIN_USER_AGENT))
+                          .verifySSL(config.sslVerify())
+                          .logger(this)
+                          .realm(config.realm())
+                          .serviceAccount(config.serviceAccountName(), config.serviceAccountPass())
+                          .serviceRealm(config.serviceAccountRealm())
+                          .apiKey(config.apiKey())
+                          .httpTimeoutMs(config.httpTimeoutMs())
+                          .build();
     }
 
     /**
@@ -208,6 +295,11 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             return;
         }
         final Pair currentPair = loadConfiguration(context);
+        if (currentPair == null)
+        {
+            showConfigurationError(context);
+            return;
+        }
         PrivacyIDEA privacyIDEA = currentPair.privacyIDEA();
         Configuration config = currentPair.configuration();
         logEnabled = config.doLog();
@@ -217,6 +309,16 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
         // Reset
         authenticationSession.setUserSessionNote("privacyidea_authentication_method", "otp");
+        authenticationSession.removeAuthNote(NOTE_REMEMBER_DEVICE_OFFERED);
+
+        // A Keycloak password form before this step checked the password of the user that it set. Remember device accepts
+        // that check only for this user, so the check is bound to the user's ID before anything can change the user.
+        UserModel userAtStart = context.getUser();
+        if (userAtStart != null && authenticationSession.getAuthNote(NOTE_PASSWORD_CHECKED) == null
+            && keycloakCheckedPasswordOf(context, userAtStart))
+        {
+            authenticationSession.setAuthNote(NOTE_PASSWORD_CHECKED, userAtStart.getId());
+        }
 
         // Check for an openid from entraid request first
         if (processOpenIDRequest(context, config, formData))
@@ -227,6 +329,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // Check if a user is already present.
         // If no user is present, request it. Optionally request the password if not disabled.
         UserModel user = context.getUser();
+        Map<String, String> headers = util.getHeaders(context, config);
 
         if (user == null)
         {
@@ -239,43 +342,84 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             boolean noMFAbyGroup = util.checkMFAExcludedByGroup(config, user);
             if (noMFAbyGroup)
             {
-                context.success();
+                succeed(context, false);
                 return;
+            }
+
+            // Remember device: needs a password check earlier in this login (Keycloak form or this provider)
+            if (rememberDeviceAllowed(context, currentPair, headers))
+            {
+                if (isRememberedDevice(context, currentPair, user, headers))
+                {
+                    succeed(context, false);
+                    return;
+                }
+                offerRememberDevice(authenticationSession, piForm);
             }
         }
 
-        if (config.isPasskeyOnly() && !config.isDisablePasskeyLogin())
+        if (config.isPasskeyOnlyActive())
         {
             piForm.setMode(Mode.PASSKEYONLY);
         }
 
+        // Send Password sends the password of an earlier form, for example the Keycloak password form, from the request
+        // that this form sent and that continues into this step. A request to this step itself never supplies it, also
+        // when Keycloak runs the step again for it: privacyIDEA would check its password, and that check would not count.
+        boolean requestOfEarlierForm = isRequestOfEarlierForm(context);
         String currentPassword = null;
-        // In some cases, there will be no FormParameters so check if it is even possible to get the password
-        if (config.sendPassword() && formData.containsKey(PASSWORD))
+        if (config.sendPassword() && requestOfEarlierForm && formData.containsKey(PASSWORD))
         {
             currentPassword = formData.getFirst(PASSWORD);
         }
 
-        Map<String, String> headers = util.getHeaders(context, config);
-
-        // Trigger challenges if configured. If not, the function does nothing
-        if (user != null)
+        // Trigger challenges if configured. If not, the function does nothing. A user that brute force protection locks gets
+        // the second step without new challenges and without a check of the password, and the check of that step is refused.
+        PIResponse response = null;
+        boolean locked = user != null && AuthenticatorUtils.getDisabledByBruteForceEventError(context, user) != null;
+        if (locked)
         {
-            PIResponse response = util.tryTriggerFirstStep(user.getUsername(), privacyIDEA, config, currentPassword,
-                                                           util.getAdditionalParamsFromContext(context, config), headers);
+            log("User " + user.getUsername() + " is locked by brute force protection. No challenges are triggered.");
+        }
+        else if (user != null && config.sendPassword() && !config.triggerChallenge() && currentPassword == null
+                 && !requestOfEarlierForm && authenticationSession.getAuthNote(NOTE_COUNTER) != null)
+        {
+            // The step runs again in this login, for example after a reload. Only the request of the earlier form had a
+            // password to send. This is no error of the configuration, so the log does not say "Cannot send password". The
+            // first run of the step without a password still logs that error.
+            log("The step runs again without a password of an earlier form. No challenges are triggered.");
+        }
+        else if (user != null)
+        {
+            response = util.tryTriggerFirstStep(user.getUsername(), privacyIDEA, config, currentPassword,
+                                                util.getAdditionalParamsFromContext(context, config), headers);
             if (response != null)
             {
                 if (response.authenticationSuccessful())
                 {
-                    context.success();
+                    succeed(context, StringUtil.isNotBlank(response.serial));
                     return;
                 }
                 piForm = util.evaluateResponse(response, context, piForm, config);
             }
         }
+        if (user != null && response == null)
+        {
+            // No answer in this run, for example a run again after a reload without the password, or a locked user. The
+            // page shows the challenges of the earlier run of this login again, as after a refusal. So the page offers
+            // the push, the enrollment and the challenges that the notes of the login name. The first run has none.
+            piForm = util.showEarlierChallenges(piForm, context, config);
+        }
+        if (locked)
+        {
+            // Each request of the page is refused while the lock lasts. So the page sends none by itself: no reload, no
+            // poll in the browser, and no dialog that starts by itself.
+            stopAutomaticSubmit(piForm);
+        }
 
         // Prepare the form and auth notes to pass infos to the UI and the next step
         authenticationSession.setAuthNote(NOTE_COUNTER, "0");
+        addPasskeyMediation(context, currentPair, piForm);
         context.form().setAttribute(AUTH_FORM, piForm);
         Response responseForm = context.form().createForm(FORM_FILE_NAME);
 
@@ -297,10 +441,17 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     String issuer = token.get(OPENID_CLAIM_ISSUER);
                     boolean isEntraID = util.isEntraIDIssuer(issuer);
 
-                    // For EntraID issuers, verify the id_token_hint (signature/issuer/audience) unless disabled.
-                    // This is done before trusting any claim from the token. Non-EntraID issuers are not verified,
-                    // as their keys are not Microsoft's.
-                    if (isEntraID && !config.isIdTokenHintVerificationDisabled())
+                    // Only an EntraID token can be verified. A token of any other issuer is ignored, because anybody can
+                    // make one that names any user.
+                    if (!isEntraID)
+                    {
+                        log("Openid request: issuer '" + issuer + "' is not EntraID. The id_token_hint is ignored.");
+                        return false;
+                    }
+
+                    // Verify the id_token_hint (signature/issuer/audience) unless disabled. This is done before trusting
+                    // any claim from the token.
+                    if (!config.isIdTokenHintVerificationDisabled())
                     {
                         try
                         {
@@ -310,7 +461,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                         catch (VerificationException e)
                         {
                             error("Openid request: id_token_hint verification failed: " + e.getMessage());
-                            context.failure(AuthenticationFlowError.INVALID_CREDENTIALS);
+                            showIdTokenHintError(context);
                             return true;
                         }
                     }
@@ -318,24 +469,14 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     if (StringUtil.isBlank(token.get(OPENID_CLAIM_PREFERRED_USERNAME)))
                     {
                         error("Openid request: Missing 'preferred_username' parameter!");
-                        context.failure(AuthenticationFlowError.INVALID_CREDENTIALS);
+                        showIdTokenHintError(context);
                         return true;
                     }
-                    // If the id_token_hint was issued by EntraID, mark the flow so every privacyIDEA request in
-                    // it uses the EntraID User-Agent instead of the default. The issuer is part of the token, so it
-                    // is a more reliable indicator than the generic openid scope.
-                    if (isEntraID)
-                    {
-                        log("Openid request: EntraID issuer detected, using EntraID User-Agent for this flow.");
-                        context.getAuthenticationSession().setAuthNote(NOTE_ENTRAID_FLOW, TRUE);
-                    }
-                    else
-                    {
-                        // Not recognized as EntraID: the default plugin User-Agent is used. Logged so an
-                        // unlisted-but-legitimate Microsoft issuer host can be diagnosed instead of failing silently.
-                        log("Openid request: issuer '" + issuer + "' not recognized as EntraID, " +
-                            "using the default User-Agent for this flow.");
-                    }
+                    // The id_token_hint was issued by EntraID: mark the flow so every privacyIDEA request in it uses
+                    // the EntraID User-Agent instead of the default. The issuer is part of the token, so it is a more
+                    // reliable indicator than the generic openid scope.
+                    log("Openid request: EntraID issuer detected, using EntraID User-Agent for this flow.");
+                    context.getAuthenticationSession().setAuthNote(NOTE_ENTRAID_FLOW, TRUE);
                     if (logEnabled)
                     {
                         log("Openid request: id_token_hint claims keys: " + token.keySet() + ", issuer: " + issuer);
@@ -370,11 +511,34 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                         userModel = context.getSession().users().getUserByUsername(context.getRealm(), usernameFromOpenId);
                     }
 
-                    if (userModel == null)
+                    if (userModel == null && context.getUser() != null)
+                    {
+                        // The token names a user that Keycloak does not know, but an earlier step authenticated a user.
+                        // EntraID does not ask for the second factor of that user, so the login ends.
+                        error("Openid request: user " + usernameFromOpenId + " not found in realm " + context.getRealm().getName() +
+                              ", but an earlier step authenticated " + context.getUser().getUsername() + ". The login ends.");
+                        context.forceChallenge(context.form()
+                                                      .setError(Messages.DIFFERENT_USER_AUTHENTICATED, context.getUser().getUsername())
+                                                      .createErrorPage(Response.Status.BAD_REQUEST));
+                        return true;
+                    }
+                    else if (userModel == null)
                     {
                         // If the user was still not found, fall through and let it switch to MODE_USERNAME, so the username can be entered.
                         error("User " + usernameFromOpenId + " not found in realm " + context.getRealm().getName() + ". Requesting the " +
                               "username to be entered");
+                    }
+                    else if (context.getUser() != null && !context.getUser().getId().equals(userModel.getId()))
+                    {
+                        // An earlier step of the flow authenticated another user, for example from the SSO cookie with
+                        // prompt=login. A token never replaces that user. The login also does not go on with that user,
+                        // because EntraID asks for the second factor of the user in the token.
+                        error("Openid request: the id_token_hint names " + userModel.getUsername() + ", but an earlier step " +
+                              "authenticated " + context.getUser().getUsername() + ". The login ends.");
+                        context.forceChallenge(context.form()
+                                                      .setError(Messages.DIFFERENT_USER_AUTHENTICATED, context.getUser().getUsername())
+                                                      .createErrorPage(Response.Status.BAD_REQUEST));
+                        return true;
                     }
                     else
                     {
@@ -403,21 +567,14 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             return;
         }
         // Get the configuration and privacyIDEA instance for the current realm
-        loadConfiguration(context);
-        String kcRealm = context.getRealm().getName();
-        PrivacyIDEA privacyIDEA;
-        Configuration config;
-        if (piInstanceMap.containsKey(kcRealm))
+        Pair pair = loadConfiguration(context);
+        if (pair == null)
         {
-            Pair pair = piInstanceMap.get(kcRealm);
-            privacyIDEA = pair.privacyIDEA();
-            config = pair.configuration();
+            showConfigurationError(context);
+            return;
         }
-        else
-        {
-            throw new AuthenticationFlowException("No privacyIDEA configuration found for kc-realm " + kcRealm,
-                                                  AuthenticationFlowError.IDENTITY_PROVIDER_NOT_FOUND);
-        }
+        PrivacyIDEA privacyIDEA = pair.privacyIDEA();
+        Configuration config = pair.configuration();
 
         // Check for cancel
         MultivaluedMap<String, String> formData = context.getHttpRequest().getDecodedFormParameters();
@@ -436,27 +593,40 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // AuthenticationFormResult
         if (!formData.containsKey(AUTH_FORM_RESULT))
         {
-            logger.error("No authenticationFormResult found in form data!");
+            startStepAgain(context, "No authenticationFormResult found in form data!");
             return;
         }
         String t = formData.getFirst(AUTH_FORM_RESULT);
         AuthenticationFormResult piFormResult = AuthenticationFormResult.fromJson(t);
         if (piFormResult == null)
         {
-            logger.error("AuthenticationFormResult could not be parsed: " + t);
+            startStepAgain(context, "AuthenticationFormResult could not be parsed: " + t);
             return;
+        }
+        // A mode that this version does not know gives null, so a mode change to it is no form of this step
+        if (piFormResult.modeChanged && piFormResult.newMode == null)
+        {
+            startStepAgain(context, "The form changes to a mode that this version does not know: " + t);
+            return;
+        }
+        // The origin goes into the Origin header of the request to privacyIDEA. The java-client throws for a character
+        // that a header does not allow, so such an origin is treated as a missing one.
+        if (piFormResult.origin != null && !Util.isValidHeaderValue(piFormResult.origin))
+        {
+            logger.error("The browser sent an origin with a character that a header does not allow. It is ignored.");
+            piFormResult.origin = null;
         }
         // AuthenticationForm
         if (!formData.containsKey(AUTH_FORM))
         {
-            logger.error("No authenticationForm found in form data!");
+            startStepAgain(context, "No authenticationForm found in form data!");
             return;
         }
         t = formData.getFirst(AUTH_FORM);
         AuthenticationForm piForm = AuthenticationForm.fromJson(t);
         if (piForm == null)
         {
-            logger.error("AuthenticationForm could not be parsed: " + t);
+            startStepAgain(context, "AuthenticationForm could not be parsed: " + t);
             return;
         }
 
@@ -467,6 +637,24 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             return;
         }
         piForm.setAutoSubmitLength(config.otpLength());
+        // Only addPasskeyMediation puts a new autofill challenge into a form that shows the first step again
+        piForm.setPasskeyMediationChallenge(null);
+        // Only a click in this request lets the WebAuthn or passkey dialog start by itself next to the remember device box
+        piForm.setDialogRequested(false);
+        // The form comes back with the error of its page. Only an error of this request shows, and only such an error
+        // stops the passkey dialog from starting by itself.
+        piForm.setErrorMessage(null);
+        // Only a refusal in this request stops the page from sending itself again
+        piForm.setAutoSubmitStopped(false);
+        // The browser polls only the URL of the configuration, also with a changed or an old form
+        piForm.setPollInBrowserURL(config.pollInBrowser() ? config.pollInBrowserUrl() : null);
+
+        // Remember device: the form comes back from the browser, so only the server's note decides whether it is offered
+        boolean rememberDeviceOffered = TRUE.equals(authenticationSession.getAuthNote(NOTE_REMEMBER_DEVICE_OFFERED));
+        boolean rememberDeviceRequested = rememberDeviceOffered && pair.rememberDevice().isConfigured()
+                                          && formData.containsKey(FORM_REMEMBER_DEVICE);
+        piForm.setRememberDeviceOffered(rememberDeviceOffered);
+        piForm.setRememberDeviceChecked(rememberDeviceRequested);
 
         String otpTransactionId = "";
         String pushTransactionId = "";
@@ -474,44 +662,129 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         otpTransactionId = authenticationSession.getAuthNote(NOTE_OTP_TRANSACTION_ID);
         pushTransactionId = authenticationSession.getAuthNote(NOTE_PUSH_TRANSACTION_ID);
         webAuthnTransactionId = authenticationSession.getAuthNote(NOTE_WEBAUTHN_TRANSACTION_ID);
+        // The browser polls only the push of this login. After privacyIDEA refused the check of that push, it polls nothing.
+        if (piForm.getTransactionId() != null && !piForm.getTransactionId().equals(pushTransactionId))
+        {
+            piForm.setTransactionId(null);
+        }
 
         Map<String, String> headers = util.getHeaders(context, config);
         kcForm.setAttribute(AUTH_FORM, piForm);
 
+        // Remember device opt-in: privacyIDEA issues the cookie on a successful /validate/check with this parameter.
+        // The java-client sends the API key, which privacyIDEA also needs for this, with every request.
+        Map<String, String> rememberDeviceParams = new LinkedHashMap<>();
+        if (rememberDeviceRequested)
+        {
+            rememberDeviceParams.put(PARAM_REQUEST_PERSISTENT_COOKIE, "1");
+        }
+
         boolean didTrigger = false;
         PIResponse response = null;
+
+        // The form comes back from the browser. This provider shows its first form only while the login has no user, so a
+        // first step for a login with a user is a changed or an old form. No path of this request uses it, and it never
+        // replaces the user. The page has no button for the first step, so a mode change to it is also a changed form.
+        boolean userRequested = piForm.isFirstStep();
+        boolean firstStepByModeChange = piFormResult.modeChanged &&
+                                        (piFormResult.newMode == Mode.USERNAMEPASSWORD || piFormResult.newMode == Mode.USERNAME);
+        if ((userRequested || firstStepByModeChange) && context.getUser() != null)
+        {
+            logger.error("The form asks for the first step, but the login already has a user. The login starts again.");
+            context.resetFlow();
+            return;
+        }
+
+        // While brute force protection locks the user of the login, this step checks no credential of that user, starts no
+        // passkey login, and completes or cancels no enrollment, as the Keycloak OTP form does. The answer is that of a
+        // failed check, and it does not count. A user that the first form sets in this request is checked there. A passkey
+        // on the first form names its user itself, as a passkey on the Keycloak login form, and Keycloak checks no lockout
+        // for that.
+        UserModel userAtStart = context.getUser();
+        String lockErrorAtStart = userAtStart == null ? null
+                                                      : AuthenticatorUtils.getDisabledByBruteForceEventError(context, userAtStart);
+        if (lockErrorAtStart != null)
+        {
+            refuseLockedUser(context, userAtStart, lockErrorAtStart);
+            stopAutomaticSubmit(piForm);
+            if (StringUtil.isNotBlank(piFormResult.passkeySignResponse))
+            {
+                // Without a new autofill challenge, because nothing goes to privacyIDEA while the lock lasts
+                piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
+            }
+            else
+            {
+                kcForm.setError(MSG_AUTH_FAILED);
+            }
+            kcForm.setAttribute(AUTH_FORM, piForm);
+            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            return;
+        }
 
         // Passkey: Will return the username and end the authentication on success. This is different from the WebAuthn authentication
         // Which is attempted later.
         if (StringUtil.isNotBlank(piFormResult.passkeySignResponse))
         {
+            if (context.getUser() == null)
+            {
+                // The passkey names its user itself. Keycloak must not count a failed passkey for a username that was
+                // typed before on the first form, nor use that name as the login username of another user.
+                authenticationSession.removeAuthNote(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME);
+            }
             if (StringUtil.isBlank(piFormResult.origin))
             {
                 logger.error("Origin is missing for passkey authentication!");
+                showPasskeyFailed(context, kcForm, pair, piForm);
+                return;
             }
             else
             {
                 String passkeyTransactionID = authenticationSession.getAuthNote(NOTE_PASSKEY_TRANSACTION_ID);
 
                 response = privacyIDEA.validateCheckPasskey(passkeyTransactionID, piFormResult.passkeySignResponse, piFormResult.origin,
-                                                            headers);
+                                                            rememberDeviceParams, headers);
                 if (response != null)
                 {
                     if (response.authenticationSuccessful())
                     {
                         if (StringUtil.isNotBlank(response.username))
                         {
-                            context.clearUser();
                             UserModel userModel = context.getSession().users().getUserByUsername(context.getRealm(), response.username);
                             if (userModel == null)
                             {
                                 error("User " + response.username + " not found in realm " + context.getRealm().getName());
                                 kcForm.setError(MSG_USER_NOT_FOUND);
+                                addPasskeyMediation(context, pair, piForm);
                                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                                 context.challenge(responseForm);
                                 return;
                             }
+                            UserModel currentUser = context.getUser();
+                            if (currentUser != null && !currentUser.getId().equals(userModel.getId()))
+                            {
+                                // The login already has a user. A passkey of another user never replaces it.
+                                error("The passkey belongs to " + response.username + ", but this login is for " +
+                                      currentUser.getUsername() + ".");
+                                piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
+                                kcForm.setAttribute(AUTH_FORM, piForm);
+                                // No credential of the user of this login was rejected, so this is not a failed login
+                                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                                return;
+                            }
+                            context.clearUser();
                             context.setUser(userModel);
+                        }
+                        else if (context.getUser() != null)
+                        {
+                            // The passkey challenge names no user, so only privacyIDEA's answer tells whose passkey this
+                            // is. Without a name, it is not shown to belong to the user of this login.
+                            error("privacyIDEA accepted a passkey, but named no user. This login is for " +
+                                  context.getUser().getUsername() + ".");
+                            piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
+                            kcForm.setAttribute(AUTH_FORM, piForm);
+                            // No credential of the user of this login was rejected, so this is not a failed login
+                            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                            return;
                         }
                         if (context.getUser() == null)
                         {
@@ -519,7 +792,9 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                             context.failure(AuthenticationFlowError.GENERIC_AUTHENTICATION_ERROR);
                             return;
                         }
-                        context.success();
+                        // Store the remember device cookie that privacyIDEA issued for the opt-in
+                        pair.rememberDevice().relay(context, response);
+                        succeed(context, StringUtil.isNotBlank(response.serial));
                         // Set the info that fido was used for the protocol mapper
                         authenticationSession.setUserSessionNote("privacyidea_authentication_method", "fido2");
                     }
@@ -534,12 +809,24 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     else
                     {
                         piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
+                        addPasskeyMediation(context, pair, piForm);
                         kcForm.setAttribute(AUTH_FORM, piForm);
                         Response responseForm = kcForm.createForm(FORM_FILE_NAME);
-                        context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
+                        if (response.error != null)
+                        {
+                            // privacyIDEA checked no passkey, so this is not a failed login
+                            context.forceChallenge(responseForm);
+                        }
+                        else
+                        {
+                            context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
+                        }
                     }
                     return;
                 }
+                // No answer from privacyIDEA: no passkey was checked. The request must not go on to /validate/check.
+                showPasskeyFailed(context, kcForm, pair, piForm);
+                return;
             }
         }
         // Passkey login requested: Get a challenge and return
@@ -550,12 +837,20 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 piForm.setPasskeyChallenge(passkeyResponse.passkeyChallenge);
                 piForm.setMode(Mode.PASSKEY);
+                // The user clicked the passkey button, so the remember device box was there to tick before
+                piForm.setDialogRequested(true);
                 kcForm.setAttribute(AUTH_FORM, piForm);
                 authenticationSession.setAuthNote(NOTE_PASSKEY_TRANSACTION_ID, passkeyResponse.transactionID);
                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                 context.challenge(responseForm);
                 return;
             }
+            // No answer, an error or no challenge: no passkey login can start. The request must not go on to a check of the
+            // other fields of the form, for example an empty OTP.
+            error("privacyIDEA gave no passkey challenge" + (passkeyResponse != null && passkeyResponse.error != null
+                                                             ? ": " + passkeyResponse.error.message : "."));
+            showPasskeyFailed(context, kcForm, pair, piForm);
+            return;
         }
         // Passkey login canceled: Remove the challenge and transaction ID
         if (piFormResult.passkeyLoginCancelled)
@@ -566,6 +861,13 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // Passkey registration: enroll_via_multichallenge, this is after successful authentication
         if (StringUtil.isNotBlank(piFormResult.passkeyRegistrationResponse))
         {
+            if (context.getUser() == null)
+            {
+                // A changed or an old form: a registration follows a check of the user of the login
+                logger.error("The form completes a passkey registration, but the login has no user. The login starts again.");
+                context.resetFlow();
+                return;
+            }
             String serial = authenticationSession.getAuthNote(NOTE_PASSKEY_REGISTRATION_SERIAL);
             String transactionId = authenticationSession.getAuthNote(NOTE_PASSKEY_TRANSACTION_ID);
 
@@ -575,15 +877,18 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                                                                                               piFormResult.origin, headers);
             if (passkeyResponse != null && passkeyResponse.value)
             {
-                context.success();
+                // A new passkey is no check of a credential that the user had before
+                succeed(context, false);
                 return;
             }
-            else if (passkeyResponse != null && passkeyResponse.error != null)
+            else
             {
-                kcForm.setError(passkeyResponse.error.message);
+                // No answer, an error or a refused registration: no credential of the user was rejected, and the
+                // request must not go on to /validate/check
+                kcForm.setError(passkeyResponse != null && passkeyResponse.error != null ? passkeyResponse.error.message
+                                                                                        : MSG_AUTH_FAILED);
                 kcForm.setAttribute(AUTH_FORM, piForm);
-                Response responseForm = kcForm.createForm(FORM_FILE_NAME);
-                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
                 return;
             }
         }
@@ -591,35 +896,36 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // Cancel enrollment via multichallenge
         if (piFormResult.enrollmentViaMultichallengeCancelled)
         {
-            String transactionID = Stream.of(otpTransactionId,
-                                             pushTransactionId,
-                                             webAuthnTransactionId,
-                                             context.getAuthenticationSession().getAuthNote(NOTE_PASSKEY_TRANSACTION_ID))
-                                         .filter(StringUtil::isNotBlank)
-                                         .findFirst()
-                                         .orElse(null);
-
-            PIResponse piResponse = privacyIDEA.validateCheckCancelEnrollment(transactionID, headers);
-            if (piResponse != null)
+            // Only the enrollment that privacyIDEA opened in this login is cancelled. The other notes can name older
+            // transactions, for example the OTP challenge that the user answered before the enrollment.
+            String transactionID = authenticationSession.getAuthNote(NOTE_ENROLLMENT_TRANSACTION_ID);
+            if (StringUtil.isBlank(transactionID))
             {
-                if (piResponse.error != null)
-                {
-                    kcForm.setError(piResponse.error.message);
-                    kcForm.setAttribute(AUTH_FORM, piForm);
-                    Response responseForm = kcForm.createForm(FORM_FILE_NAME);
-                    context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
-                    return;
-                }
-                else if (piResponse.authenticationSuccessful())
-                {
-                    context.success();
-                    return;
-                }
+                // No enrollment is open, for example in a changed form or after the phone finished the enrollment. Nothing
+                // goes to privacyIDEA, and no credential of the user was rejected.
+                logger.error("The form cancels an enrollment, but this login has no open enrollment.");
+                piForm.setEnrollViaMultichallengeOptional(false);
+                kcForm.setError(MSG_AUTH_FAILED);
+                kcForm.setAttribute(AUTH_FORM, piForm);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                return;
             }
+            PIResponse piResponse = privacyIDEA.validateCheckCancelEnrollment(transactionID, headers);
+            if (piResponse != null && piResponse.error == null && piResponse.authenticationSuccessful())
+            {
+                // The user declined to enroll a token, so privacyIDEA checked no token
+                succeed(context, false);
+                return;
+            }
+            // No answer, an error or no acceptance: no credential of the user was rejected, and the request must not go on
+            // to /validate/check with the OTP field
+            kcForm.setError(piResponse != null && piResponse.error != null ? piResponse.error.message : MSG_AUTH_FAILED);
+            kcForm.setAttribute(AUTH_FORM, piForm);
+            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            return;
         }
 
-        // Set the user and verify the password, check if MFA is required for the user
-        boolean userRequested = piForm.getMode() == Mode.USERNAMEPASSWORD || piForm.getMode() == Mode.USERNAME;
+        // Set the user and verify the password, check if MFA is required for the user. The login has no user here.
         if (userRequested)
         {
             String username = formData.getFirst(USERNAME);
@@ -628,16 +934,59 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 logger.error("Username was requested but has not been provided!");
                 kcForm.setError(MSG_USERNAME_REQUIRED);
+                addPasskeyMediation(context, pair, piForm);
                 kcForm.setAttribute(AUTH_FORM, piForm);
                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                 context.challenge(responseForm);
                 return;
             }
-            UserModel userModel = context.getSession().users().getUserByUsername(context.getRealm(), username);
+            // The Keycloak login form removes the spaces around the name
+            username = username.trim();
+            // Keycloak's brute force protection counts a failed login for the user that it finds for ATTEMPTED_USERNAME, as
+            // for the Keycloak login form. Without it, no wrong password on this form is counted.
+            authenticationSession.setAuthNote(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME, username);
+            if (!config.isDisablePasswordCheck() && StringUtil.isBlank(formData.getFirst(PASSWORD)))
+            {
+                // No password was checked, so this is not a failed login. The Keycloak form does the same. This comes
+                // before the lookup, so that the time of the answer does not tell whether the user exists.
+                kcForm.setError(MSG_INVALID_CREDENTIALS);
+                addPasskeyMediation(context, pair, piForm);
+                kcForm.setAttribute(AUTH_FORM, piForm);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                return;
+            }
+            UserModel userModel;
+            try
+            {
+                // The lookup of the Keycloak login form, which brute force protection also uses for ATTEMPTED_USERNAME: by
+                // email first if the realm allows a login with email and the name contains @, else by username. So a wrong
+                // password counts for the user whose password this form checked.
+                userModel = KeycloakModelUtils.findUserByNameOrEmail(context.getSession(), context.getRealm(), username);
+            }
+            catch (ModelDuplicateException e)
+            {
+                // No password was checked, so this is not a failed login. The name is removed, so that no later failure
+                // looks it up again.
+                logger.error("More than one user in realm " + context.getRealm().getName() + " has the email or username " +
+                             username + ". The login is refused.");
+                authenticationSession.removeAuthNote(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME);
+                kcForm.setError(MSG_INVALID_CREDENTIALS);
+                addPasskeyMediation(context, pair, piForm);
+                kcForm.setAttribute(AUTH_FORM, piForm);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                return;
+            }
             if (userModel == null)
             {
                 logger.error("User " + username + " not found in realm " + context.getRealm().getName());
+                if (!config.isDisablePasswordCheck())
+                {
+                    // As on the Keycloak login form, the answer takes as long as a password check. So its time does not
+                    // tell whether the user exists.
+                    AuthenticatorUtils.dummyHash(context);
+                }
                 kcForm.setError(MSG_INVALID_CREDENTIALS);
+                addPasskeyMediation(context, pair, piForm);
                 kcForm.setAttribute(AUTH_FORM, piForm);
                 Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                 context.challenge(responseForm);
@@ -645,59 +994,152 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             }
             if (!config.isDisablePasswordCheck())
             {
+                // A user that brute force protection locked gets the answer of a wrong password, and the password is not
+                // checked. This is what the Keycloak login form does.
+                String bruteForceError = AuthenticatorUtils.getDisabledByBruteForceEventError(context, userModel);
+                if (bruteForceError != null)
+                {
+                    refuseLockedUser(context, userModel, bruteForceError);
+                    kcForm.setError(MSG_INVALID_CREDENTIALS);
+                    addPasskeyMediation(context, pair, piForm);
+                    kcForm.setAttribute(AUTH_FORM, piForm);
+                    context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                    return;
+                }
                 String password = formData.getFirst(PASSWORD);
                 boolean passwordCorrect = userModel.credentialManager().isValid(UserCredentialModel.password(password));
                 if (!passwordCorrect)
                 {
                     logger.debug("User " + username + " tried to authenticate with a wrong password.");
                     kcForm.setError(MSG_INVALID_CREDENTIALS);
+                    addPasskeyMediation(context, pair, piForm);
                     kcForm.setAttribute(AUTH_FORM, piForm);
                     Response responseForm = kcForm.createForm(FORM_FILE_NAME);
                     context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
                     return;
                 }
+                // Bound to the user, so remember device never accepts this check for another user
+                authenticationSession.setAuthNote(NOTE_PASSWORD_CHECKED, userModel.getId());
             }
             context.clearUser();
             context.setUser(userModel);
+            // The first form is done. A passkey transaction of this step can only be the one of the autofill.
+            authenticationSession.removeAuthNote(NOTE_PASSKEY_TRANSACTION_ID);
 
             // Now that we have a user, we can check if MFA is required for the user's groups
             boolean mfaExcludedByGroup = util.checkMFAExcludedByGroup(config, userModel);
             if (mfaExcludedByGroup)
             {
-                context.success();
+                succeed(context, false);
                 return;
+            }
+
+            // Remember device: this provider has just checked the password on its own login form
+            if (!config.isDisablePasswordCheck() && rememberDeviceAllowed(context, pair, headers))
+            {
+                if (isRememberedDevice(context, pair, userModel, headers))
+                {
+                    succeed(context, false);
+                    return;
+                }
+                offerRememberDevice(authenticationSession, piForm);
             }
         }
 
         // OTP / Push / WebAuthn: User has to be present by now
         if (context.getUser() == null)
         {
-            logger.error("User is not available in the context!");
-            context.failure(AuthenticationFlowError.GENERIC_AUTHENTICATION_ERROR);
+            // A changed or an old form. It must not count as a failed login of a username typed before.
+            logger.error("The form asks for the second step, but the login has no user. The login starts again.");
+            context.resetFlow();
             return;
         }
         String currentUsername = context.getUser().getUsername();
         Mode currentMode = piFormResult.modeChanged ? piFormResult.newMode : piForm.getMode();
         piForm.setMode(currentMode);
+        // A click on a mode button opened this page, so the remember device box was there to tick before
+        if (piFormResult.modeChanged && (currentMode == Mode.WEBAUTHN || currentMode == Mode.PASSKEY))
+        {
+            piForm.setDialogRequested(true);
+        }
         kcForm.setAttribute(AUTH_FORM, piForm);
         boolean fido2Used = false;
 
-        // Send a request to privacyIDEA depending on the mode. Evaluation of the response is done afterward independently of the mode.
-        if (Mode.PUSH.equals(currentMode))
+        // The first form was done in this request. Then this request checks no credential of the second step.
+        boolean firstFormDone = (Mode.USERNAMEPASSWORD.equals(currentMode) || Mode.USERNAME.equals(currentMode))
+                                && StringUtil.isBlank(piFormResult.webAuthnSignResponse);
+        // While brute force protection locks the user, this step checks no credential of the user and sends none to
+        // privacyIDEA, as the Keycloak OTP form does. The answer is that of a failed check, and it does not count.
+        String bruteForceError = AuthenticatorUtils.getDisabledByBruteForceEventError(context, context.getUser());
+        if (bruteForceError != null && !firstFormDone)
         {
-            // In push mode, poll for the transaction id to see if the challenge has been answered
-            ChallengeStatus pollTransactionStatus = privacyIDEA.pollTransaction(pushTransactionId);
+            refuseLockedUser(context, context.getUser(), bruteForceError);
+            stopAutomaticSubmit(piForm);
+            showSecondStep(piForm);
+            kcForm.setError(MSG_AUTH_FAILED);
+            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            return;
+        }
+
+        Map<String, String> checkParams = util.getAdditionalParamsFromContext(context, config);
+        checkParams.putAll(rememberDeviceParams);
+
+        // Send a request to privacyIDEA depending on the mode. Evaluation of the response is done afterward independently of the mode.
+        // With Poll in Browser, the page sends itself without a credential when the browser sees an answer to the push. The
+        // browser does not decide which answer: the poll of this request asks privacyIDEA. Each page of the second step
+        // polls in the browser, so the mode of the page does not decide.
+        String otp = formData.getFirst(FORM_OTP);
+        // A request that the browser poll sent is a poll, also if the user typed a part of an OTP before.
+        boolean pollInBrowserAnswer = !Mode.PUSH.equals(currentMode) && !firstFormDone && !piFormResult.modeChanged
+                                      && (StringUtil.isBlank(otp) || piFormResult.pollInBrowserAnswered)
+                                      && StringUtil.isBlank(piFormResult.webAuthnSignResponse)
+                                      && config.pollInBrowser() && StringUtil.isNotBlank(pushTransactionId);
+        // The check of a push that privacyIDEA accepted in the poll
+        boolean pushChecked = false;
+        if (Mode.PUSH.equals(currentMode) || pollInBrowserAnswer)
+        {
+            // Poll for the transaction id to see if the challenge has been answered. A login without a push, for example
+            // after privacyIDEA refused the check of its push, has nothing to poll.
+            ChallengeStatus pollTransactionStatus = StringUtil.isBlank(pushTransactionId) ? ChallengeStatus.none
+                                                                                          : privacyIDEA.pollTransaction(pushTransactionId);
             if (pollTransactionStatus == ChallengeStatus.accept)
             {
                 // If the challenge has been answered, finalize with a call to validate check
-                response = privacyIDEA.validateCheck(currentUsername, "", pushTransactionId,
-                                                     util.getAdditionalParamsFromContext(context, config), headers);
+                response = privacyIDEA.validateCheck(currentUsername, "", pushTransactionId, checkParams, headers);
+                pushChecked = true;
             }
-            else if (pollTransactionStatus == ChallengeStatus.declined)
+            else if (pollTransactionStatus == ChallengeStatus.declined || pollTransactionStatus == ChallengeStatus.cancelled)
             {
-                // If challenge has been declined, show the error message
-                log("Push Authentication declined by the user.");
+                // The user declined or cancelled the push, so the login ends. No page replaces this answer.
+                log("The user " + pollTransactionStatus + " the push.");
                 context.cancelLogin();
+                return;
+            }
+            else if (pollInBrowserAnswer && pollTransactionStatus == ChallengeStatus.pending && formData.containsKey(FORM_OTP)
+                     && !piFormResult.pollInBrowserAnswered)
+            {
+                // The user sent the page with a blank OTP before the push was answered: the check of the OTP field, as
+                // before. privacyIDEA can accept it, for example for a token without PIN, or trigger a new push.
+                response = privacyIDEA.validateCheck(currentUsername, otp, otpTransactionId, checkParams, headers);
+            }
+            else if (pollInBrowserAnswer && pollTransactionStatus == ChallengeStatus.pending)
+            {
+                // The browser poll saw an answer that the poll of Keycloak does not see yet, for example on another
+                // privacyIDEA node. Or the page has no OTP field, for example the passkey page. Nothing is checked and
+                // nothing counts. The page shows again, says that the push is not answered yet and polls on. It does not
+                // start a dialog by itself.
+                piForm.setErrorMessage(MSG_PUSH_PENDING);
+                context.challenge(kcForm.createForm(FORM_FILE_NAME));
+                return;
+            }
+            else if (pollInBrowserAnswer)
+            {
+                // No answer to the poll: the empty OTP is not checked. The next request gets the same answer, so the page
+                // must not send itself again. A click on Sign In polls again.
+                stopAutomaticSubmit(piForm);
+                kcForm.setError(MSG_PUSH_FAILED);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                return;
             }
             else if (pollTransactionStatus != ChallengeStatus.pending)
             {
@@ -715,30 +1157,40 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             else
             {
                 response = privacyIDEA.validateCheckWebAuthn(currentUsername, webAuthnTransactionId, piFormResult.webAuthnSignResponse,
-                                                             piFormResult.origin, util.getAdditionalParamsFromContext(context, config),
-                                                             headers);
+                                                             piFormResult.origin, checkParams, headers);
                 fido2Used = true;
             }
         }
-        else if (Mode.USERNAMEPASSWORD.equals(currentMode) || Mode.USERNAME.equals(currentMode))
+        else if (firstFormDone)
         {
-            String password = formData.getFirst(PASSWORD);
-            response = util.tryTriggerFirstStep(currentUsername, privacyIDEA, config, password,
-                                                util.getAdditionalParamsFromContext(context, config), headers);
+            // A locked user gets the second step without challenges, and its check is refused
+            if (bruteForceError != null)
+            {
+                log("User " + currentUsername + " is locked by brute force protection. No challenges are triggered.");
+            }
+            else
+            {
+                // With Disable Password Check, the form has no password and the provider checks none. So a field password
+                // that a client adds is not sent: privacyIDEA would check it, and a refusal would not count.
+                String password = config.isDisablePasswordCheck() ? null : formData.getFirst(PASSWORD);
+                response = util.tryTriggerFirstStep(currentUsername, privacyIDEA, config, password,
+                                                    util.getAdditionalParamsFromContext(context, config), headers);
+            }
         }
         else if (!piFormResult.modeChanged)
         {
             // /validate/check with the OTP input
-            response = privacyIDEA.validateCheck(currentUsername, formData.getFirst(FORM_OTP), otpTransactionId,
-                                                 util.getAdditionalParamsFromContext(context, config), headers);
+            response = privacyIDEA.validateCheck(currentUsername, otp, otpTransactionId, checkParams, headers);
         }
 
         // Evaluate the response: Check for success, error or new challenges
         if (response != null)
         {
+            // Store, rotate or remove the remember device cookie as privacyIDEA says
+            pair.rememberDevice().relay(context, response);
             if (response.authenticationSuccessful())
             {
-                context.success();
+                succeed(context, StringUtil.isNotBlank(response.serial));
                 if (fido2Used)
                 {
                     // Set the info that fido was used for the protocol mapper
@@ -748,12 +1200,35 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             }
             if (response.error != null)
             {
+                // privacyIDEA checked no credential, so this is not a failed login. The next request gets the same
+                // answer, so the page must not send itself again.
+                stopAutomaticSubmit(piForm);
+                showSecondStep(piForm);
                 kcForm.setError(response.error.message);
-                context.failureChallenge(AuthenticationFlowError.INVALID_USER, kcForm.createForm(FORM_FILE_NAME));
+                addPasskeyMediation(context, pair, piForm);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                return;
+            }
+            if (pushChecked && response.authentication == AuthenticationStatus.REJECT)
+            {
+                // privacyIDEA refused the check of the accepted push. That push is finished, so no page offers or polls it
+                // again: the poll says accept or pending, and each check is refused and counts.
+                forgetFinishedPush(authenticationSession, piForm);
+                kcForm.setError(StringUtil.isNotBlank(response.message) ? response.message : MSG_AUTH_FAILED);
+                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, kcForm.createForm(FORM_FILE_NAME));
                 return;
             }
             piForm = util.evaluateResponse(response, context, piForm, config);
             didTrigger = piForm.isChallengesTriggered();
+        }
+        else if (pushChecked)
+        {
+            // No answer to the check of the accepted push: no credential was checked, so this is not a failed login. The next
+            // request gets the same answer, so the page must not send itself again. A click on Sign In checks the push again.
+            stopAutomaticSubmit(piForm);
+            kcForm.setError(MSG_AUTH_FAILED);
+            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            return;
         }
 
         // The authCounter is also used to determine the polling interval for push
@@ -776,7 +1251,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         authenticationSession.setAuthNote(NOTE_COUNTER, Integer.toString(authCounter));
         piForm.setPollInterval(config.pollingInterval().get(authCounter));
 
-        // Prepare form for the next step, depending on what to do next
+        // Prepare form for the next step, depending on what to do next. The login has a user, so no page is the first form.
+        showSecondStep(piForm);
         kcForm.setAttribute(AUTH_FORM, piForm);
         if ((piFormResult.modeChanged && !didTrigger) ||
             Mode.PUSH.equals(currentMode) && (response != null && StringUtil.isBlank(response.passkeyRegistration)))
@@ -789,19 +1265,13 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         }
         else if (currentMode == Mode.USERNAMEPASSWORD || currentMode == Mode.USERNAME)
         {
-            // Continue with 2nd step (second factor)
-            // If there is no next Mode set yet, because no challenges were triggered, or it was not attempted, just continue with OTP
-            final Mode nextMode = piForm.getMode();
-            if (nextMode == Mode.USERNAMEPASSWORD || nextMode == Mode.USERNAME)
-            {
-                piForm.setMode(Mode.OTP);
-            }
-            kcForm.setAttribute(AUTH_FORM, piForm);
+            // Continue with 2nd step (second factor). Without challenges, showSecondStep set OTP above.
             context.challenge(kcForm.createForm(FORM_FILE_NAME));
         }
         else if (response != null && StringUtil.isNotBlank(response.passkeyRegistration))
         {
-            kcForm.setError(response.message);
+            // The text of privacyIDEA asks for the registration. It is no error, so the registration starts by itself.
+            kcForm.setInfo(response.message);
             context.challenge(kcForm.createForm(FORM_FILE_NAME));
         }
         else
@@ -811,6 +1281,12 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 piForm.setErrorMessage(MSG_PUSH_NOT_VERIFIED);
                 context.challenge(kcForm.createForm(FORM_FILE_NAME));
+            }
+            else if (response == null)
+            {
+                // No answer from privacyIDEA: no credential was checked, so this is not a failed login
+                kcForm.setError(MSG_AUTH_FAILED);
+                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
             }
             else if (!didTrigger)
             {
@@ -834,6 +1310,485 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 context.challenge(kcForm.createForm(FORM_FILE_NAME));
             }
         }
+    }
+
+    /**
+     * Logs that brute force protection locks the user and puts Keycloak's error into the event of the request, as the
+     * Keycloak forms do. The caller then shows the answer of a failed check, with forceChallenge, so it does not count.
+     *
+     * @param context         AuthenticationFlowContext
+     * @param user            the locked user
+     * @param bruteForceError the error of AuthenticatorUtils.getDisabledByBruteForceEventError
+     */
+    private void refuseLockedUser(AuthenticationFlowContext context, UserModel user, String bruteForceError)
+    {
+        log("User " + user.getUsername() + " is locked by brute force protection. No credential is checked.");
+        context.getEvent().user(user).error(bruteForceError);
+    }
+
+    /**
+     * Keycloak sets the note PASSWORD_VALIDATED when its password form accepts a password. The note stays for the rest of
+     * the login, also when the form then refuses the user, for example a disabled user, and another user logs in later
+     * with a passkey on the same form. So the note counts only for the user that Keycloak finds for ATTEMPTED_USERNAME,
+     * the name typed last, with the lookup of its login form. The password must also be a credential type that the login
+     * reported as checked: Keycloak 26.4 and later list these types, and Keycloak 26.3 notes the last one. Keycloak 26.2
+     * notes no type, so there the user check is the only one.
+     *
+     * @param context AuthenticationFlowContext
+     * @param user    the user of the login at the start of this step
+     * @return true if a Keycloak password form checked the password of this user in this login
+     */
+    boolean keycloakCheckedPasswordOf(AuthenticationFlowContext context, UserModel user)
+    {
+        return keycloakCheckedPasswordOf(context, user, SUCCESS_WITH_CREDENTIAL_TYPE);
+    }
+
+    /**
+     * @param keycloakNotesCredentialTypes true for Keycloak 26.3 and later, which note the credential type of every
+     *                                     successful step that reports one. Their password forms always report it.
+     */
+    boolean keycloakCheckedPasswordOf(AuthenticationFlowContext context, UserModel user, boolean keycloakNotesCredentialTypes)
+    {
+        AuthenticationSessionModel authenticationSession = context.getAuthenticationSession();
+        if (!TRUE.equals(authenticationSession.getAuthNote(AuthenticationManager.PASSWORD_VALIDATED)))
+        {
+            return false;
+        }
+        String attemptedUsername = authenticationSession.getAuthNote(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME);
+        UserModel attemptedUser = null;
+        if (attemptedUsername != null)
+        {
+            try
+            {
+                attemptedUser = KeycloakModelUtils.findUserByNameOrEmail(context.getSession(), context.getRealm(),
+                                                                         attemptedUsername);
+            }
+            catch (ModelDuplicateException e)
+            {
+                // More than one user has this email, so the name does not tell whose password was checked
+                attemptedUser = null;
+            }
+        }
+        if (attemptedUser == null || !attemptedUser.getId().equals(user.getId()))
+        {
+            log("Remember device: the password that Keycloak checked does not belong to the user " + user.getUsername() + ".");
+            return false;
+        }
+        String checkedTypes = authenticationSession.getAuthNote(NOTE_AUTHN_CREDENTIALS);
+        if (checkedTypes != null)
+        {
+            try
+            {
+                String[] types = gson.fromJson(checkedTypes, String[].class);
+                if (types == null || !Arrays.asList(types).contains(PasswordCredentialModel.TYPE))
+                {
+                    log("Remember device: Keycloak checked no password in this login, only " + checkedTypes + ".");
+                    return false;
+                }
+                return true;
+            }
+            catch (JsonParseException e)
+            {
+                log("Remember device: the list of checked credential types of Keycloak cannot be read.");
+                return false;
+            }
+        }
+        String lastType = authenticationSession.getAuthNote(NOTE_LAST_AUTHN_CREDENTIAL);
+        if (lastType != null)
+        {
+            // Keycloak 26.3. A passkey on the password form, or a later step, replaces the type.
+            if (!PasswordCredentialModel.TYPE.equals(lastType))
+            {
+                log("Remember device: the last credential that Keycloak checked in this login is " + lastType + ", not the password.");
+                return false;
+            }
+            return true;
+        }
+        if (keycloakNotesCredentialTypes)
+        {
+            log("Remember device: Keycloak noted no checked credential type in this login.");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Ends the login with an error page because the id_token_hint is not valid. The token comes with the request and is not
+     * a credential of the user that an earlier step set, so this is not counted as a failed login of that user.
+     *
+     * @param context AuthenticationFlowContext
+     */
+    private void showIdTokenHintError(AuthenticationFlowContext context)
+    {
+        context.forceChallenge(context.form().setError(Messages.INVALID_PARAMETER, OPENID_PARAM_ID_TOKEN_HINT)
+                                      .createErrorPage(Response.Status.BAD_REQUEST));
+    }
+
+    /**
+     * Ends this step with success and reports the credential type that it checked, as the Keycloak forms do: otp if
+     * privacyIDEA accepted a token of the user in this request, else password if this login checked the password of the
+     * user. Keycloak 26.7 resets the brute force failures of the user after a login only for a reported credential type.
+     *
+     * @param context            AuthenticationFlowContext
+     * @param privacyIDEAAccepted true if privacyIDEA accepted a token of the user in this request. privacyIDEA names the
+     *                           serial of that token. An acceptance by a policy such as passOnNoToken, passOnNoUser or
+     *                           passthru names none, because it checked no token.
+     */
+    private void succeed(AuthenticationFlowContext context, boolean privacyIDEAAccepted)
+    {
+        succeed(context, privacyIDEAAccepted, SUCCESS_WITH_CREDENTIAL_TYPE);
+    }
+
+    static void succeed(AuthenticationFlowContext context, boolean privacyIDEAAccepted, boolean credentialTypeSupported)
+    {
+        UserModel user = context.getUser();
+        String passwordCheckedFor = context.getAuthenticationSession().getAuthNote(NOTE_PASSWORD_CHECKED);
+        if (!credentialTypeSupported)
+        {
+            context.success();
+        }
+        else if (privacyIDEAAccepted)
+        {
+            context.success(OTPCredentialModel.TYPE);
+        }
+        else if (user != null && user.getId().equals(passwordCheckedFor))
+        {
+            context.success(PasswordCredentialModel.TYPE);
+        }
+        else
+        {
+            context.success();
+        }
+    }
+
+    /**
+     * @return true if the context has success(String credentialType). Keycloak added it in 26.3. A call of it in an
+     * older Keycloak ends the login with a NoSuchMethodError.
+     */
+    static boolean hasSuccessWithCredentialType(Class<?> contextClass)
+    {
+        try
+        {
+            contextClass.getMethod("success", String.class);
+            return true;
+        }
+        catch (NoSuchMethodException e)
+        {
+            return false;
+        }
+    }
+
+    /**
+     * A push page sends its form again after the poll interval, and with Poll in Browser the page sends its form when the
+     * push is answered. After a refusal that the next request gets again, for example while brute force protection locks
+     * the user, the page keeps its content but does neither, so that it does not repeat the refused request by itself.
+     * A click on Sign In sends the form. On a push page, and on a page with Poll in Browser and an empty OTP, this checks
+     * the push again.
+     *
+     * @param piForm the form to show
+     */
+    static void stopAutomaticSubmit(AuthenticationForm piForm)
+    {
+        piForm.setAutoSubmitStopped(true);
+    }
+
+    /**
+     * A request without the form of this step, for example a GET of the URL of the page, or a changed form. Keycloak needs a
+     * result for each request, so the step starts again as Keycloak runs it again for a reload. Nothing of the request is
+     * checked, and nothing counts.
+     *
+     * @param context AuthenticationFlowContext
+     * @param reason  what the request lacks, for the log
+     */
+    private void startStepAgain(AuthenticationFlowContext context, String reason)
+    {
+        logger.error(reason + " The step starts again.");
+        authenticate(context);
+    }
+
+    /**
+     * Tells whether the request can carry the password that Send Password sends:
+     * <ul>
+     * <li>A direct grant has no pages. Its one request to the token endpoint carries the credentials of every step.</li>
+     * <li>In a browser flow, Keycloak runs this step for the request of an earlier form, for example its password form,
+     * after that form accepted the request. That request names the execution of the earlier form, and Keycloak notes the
+     * status SUCCESS for it before it runs this step.</li>
+     * </ul>
+     * Keycloak runs this step also for other requests, and none of them names an execution with the status SUCCESS:
+     * <ul>
+     * <li>A refresh without the session code, for example a reload, names no execution, the current execution, or an
+     * execution with the status CHALLENGED. Every flow that contains this step has that status, and so has another step
+     * that showed its page.</li>
+     * <li>A request with the session code names the current execution, which showed its page. A selection of this step on
+     * the page of another step ("Try Another Way") is such a request. So is a post of this step's page without its form.</li>
+     * </ul>
+     * The provider cannot tell which form an execution is, so Send Password must follow a form that checks the password.
+     *
+     * @param context AuthenticationFlowContext
+     * @return true if the request is a direct grant, or if an earlier form of the flow sent it and succeeded
+     */
+    static boolean isRequestOfEarlierForm(AuthenticationFlowContext context)
+    {
+        if (DIRECT_GRANT_FLOW_PATH.equals(context.getFlowPath()))
+        {
+            return true;
+        }
+        String execution = context.getUriInfo() == null ? null
+                                                        : context.getUriInfo().getQueryParameters().getFirst(Constants.EXECUTION);
+        return execution != null && CommonClientSessionModel.ExecutionStatus.SUCCESS
+                                    == context.getAuthenticationSession().getExecutionStatus().get(execution);
+    }
+
+    /**
+     * Removes the push of this login after privacyIDEA refused the check of the accepted push. The page changes to the OTP
+     * form without the push. A later page also shows the challenges of the earlier answer again, for example after a wrong
+     * OTP. So that answer loses all challenges of the types push and smartphone, also those that ask for a code, because
+     * each of them sets the push of the login again. It also loses the preferred mode push. If the push enrolled a token,
+     * the phone finished that enrollment. So the page has no QR code and no link of it, and no page offers to cancel it.
+     * privacyIDEA 3.14 and later also refuses that cancel.
+     *
+     * @param authenticationSession the authentication session of the login
+     * @param piForm                the page to show
+     */
+    static void forgetFinishedPush(AuthenticationSessionModel authenticationSession, AuthenticationForm piForm)
+    {
+        String finished = authenticationSession.getAuthNote(NOTE_PUSH_TRANSACTION_ID);
+        authenticationSession.removeAuthNote(NOTE_PUSH_TRANSACTION_ID);
+        boolean enrollmentFinished = StringUtil.isNotBlank(finished)
+                                     && finished.equals(authenticationSession.getAuthNote(NOTE_ENROLLMENT_TRANSACTION_ID));
+        if (enrollmentFinished)
+        {
+            authenticationSession.removeAuthNote(NOTE_ENROLLMENT_TRANSACTION_ID);
+            piForm.setEnrollViaMultichallenge(false);
+            piForm.setEnrollViaMultichallengeOptional(false);
+            piForm.setEnrollmentLink(null);
+        }
+        piForm.setPushAvailable(false);
+        piForm.setPushMessage(null);
+        piForm.setPushImage(null);
+        piForm.setSmartphoneImage(null);
+        piForm.setTransactionId(null);
+        piForm.setMode(Mode.OTP);
+
+        String previous = authenticationSession.getAuthNote(NOTE_PREVIOUS_RESPONSE);
+        PIResponse previousResponse = StringUtil.isBlank(previous) ? null : PIResponse.fromJSON(previous);
+        if (previousResponse == null || previousResponse.multiChallenge == null)
+        {
+            piForm.setOtpMessage(null);
+            return;
+        }
+        boolean pushRemoved = previousResponse.multiChallenge.removeIf(c -> "push".equals(c.getType())
+                                                                            || "smartphone".equals(c.getType()));
+        if (pushRemoved)
+        {
+            // An answer that opens an enrollment has only the challenge of the enrollment. So a link on a page with a push
+            // belongs to the push enrollment that the phone finished. privacyIDEA 3.11 sets no flag of the enrollment, so
+            // the note of the enrollment does not tell this. The stored answer has no challenge left, so no later page
+            // shows its link.
+            piForm.setEnrollmentLink(null);
+        }
+        if ("push".equals(previousResponse.preferredClientMode))
+        {
+            previousResponse.preferredClientMode = null;
+        }
+        if (enrollmentFinished)
+        {
+            previousResponse.isEnrollViaMultichallenge = false;
+            previousResponse.isEnrollViaMultichallengeOptional = false;
+        }
+        authenticationSession.setAuthNote(NOTE_PREVIOUS_RESPONSE, previousResponse.toJSON());
+        // The prompt of the page without the push, as the next page after a wrong OTP shows it
+        piForm.setOtpMessage(previousResponse.otpMessage());
+    }
+
+    /**
+     * The login has a user from here on. The provider shows its first form only while the login has no user, and a first form
+     * for a login with a user starts the login again. So a page with the mode of the first form shows the second step
+     * instead, as without challenges.
+     *
+     * @param piForm the form to show
+     */
+    static void showSecondStep(AuthenticationForm piForm)
+    {
+        if (piForm.isFirstStep())
+        {
+            piForm.setMode(Mode.OTP);
+        }
+    }
+
+    /**
+     * Shows the form again with the passkey error, when privacyIDEA checked no passkey. This is not a failed login.
+     */
+    private void showPasskeyFailed(AuthenticationFlowContext context, LoginFormsProvider kcForm, Pair pair,
+                                   AuthenticationForm piForm)
+    {
+        piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
+        addPasskeyMediation(context, pair, piForm);
+        kcForm.setAttribute(AUTH_FORM, piForm);
+        context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+    }
+
+    /**
+     * Ends the login with an error page because the configuration of this step is missing or invalid. A forced challenge,
+     * unlike context.failure(), does not count as a failed login of the user for Keycloak's brute force protection.
+     *
+     * @param context AuthenticationFlowContext
+     */
+    private void showConfigurationError(AuthenticationFlowContext context)
+    {
+        context.forceChallenge(context.form().setError(Messages.INTERNAL_SERVER_ERROR)
+                                      .createErrorPage(Response.Status.INTERNAL_SERVER_ERROR));
+    }
+
+    /**
+     * Remember device needs a check of the current user's password earlier in the same login: by a Keycloak password
+     * form before this step or by this provider on its own login form. Both are noted in NOTE_PASSWORD_CHECKED with the
+     * ID of the user whose password was checked. It is not used when the client asks for a new login. Fails closed.
+     *
+     * @param context AuthenticationFlowContext
+     * @param pair    privacyIDEA instance and configuration of the realm
+     * @param headers headers for privacyIDEA
+     * @return true if the device may be recognized and the checkbox may be offered
+     */
+    boolean rememberDeviceAllowed(AuthenticationFlowContext context, Pair pair, Map<String, String> headers)
+    {
+        if (!pair.rememberDevice().isConfigured() || pair.configuration().isPasskeyOnlyActive())
+        {
+            return false;
+        }
+        AuthenticationSessionModel authenticationSession = context.getAuthenticationSession();
+        UserModel user = context.getUser();
+        String passwordCheckedFor = authenticationSession.getAuthNote(NOTE_PASSWORD_CHECKED);
+        if (user == null || passwordCheckedFor == null || !passwordCheckedFor.equals(user.getId()))
+        {
+            log("Remember device: no password of this user was checked before this step, the second factor is required.");
+            return false;
+        }
+        if (newLoginRequested(context, authenticationSession))
+        {
+            log("Remember device: the client requested a new login, the second factor is required.");
+            return false;
+        }
+        // The second step refuses every check of a locked user, so a remembered device does not skip it either
+        if (AuthenticatorUtils.getDisabledByBruteForceEventError(context, user) != null)
+        {
+            log("Remember device: brute force protection locks the user, the second factor is required.");
+            return false;
+        }
+        return pair.rememberDevice().isServerCapable(pair.privacyIDEA(), headers);
+    }
+
+    /**
+     * @return true if the client asks for a new login: OIDC prompt=login, max_age=0 or an expired max_age, a kc_action
+     * that needs a new login, or SAML ForceAuthn
+     */
+    boolean newLoginRequested(AuthenticationFlowContext context, AuthenticationSessionModel authenticationSession)
+    {
+        // max_age=0 asks for a new login in any case, like prompt=login. Keycloak checks max_age only with a user session.
+        String maxAge = authenticationSession.getClientNote(OIDCLoginProtocol.MAX_AGE_PARAM);
+        if (maxAge != null)
+        {
+            try
+            {
+                if (Integer.parseInt(maxAge.trim()) == 0)
+                {
+                    return true;
+                }
+            }
+            catch (NumberFormatException e)
+            {
+                log("Remember device: ignoring the invalid max_age '" + maxAge + "'.");
+            }
+        }
+        String protocolId = authenticationSession.getProtocol();
+        LoginProtocol protocol = protocolId == null ? null : context.getSession().getProvider(LoginProtocol.class, protocolId);
+        if (protocol == null)
+        {
+            // Without the protocol, nothing tells whether the client asks for a new login, so this check fails closed
+            log("Remember device: Keycloak has no login protocol '" + protocolId + "' for this login.");
+            return true;
+        }
+        // With the user session of the SSO login, Keycloak also checks an expired max_age and a kc_action that needs a new
+        // login. Without one, it checks only prompt=login (OIDC) and ForceAuthn (SAML).
+        return protocol.requireReauthentication(ssoUserSession(context), authenticationSession);
+    }
+
+    /**
+     * @return the user session of an SSO login in this browser, or null. Keycloak gives a login in an existing SSO session
+     * the ID of that user session. Reads only, unlike the identity cookie check of the cookie authenticator.
+     */
+    UserSessionModel ssoUserSession(AuthenticationFlowContext context)
+    {
+        return new AuthenticationSessionManager(context.getSession()).getUserSession(context.getAuthenticationSession());
+    }
+
+    /**
+     * Asks privacyIDEA whether the browser's remember device cookie belongs to a remembered device of the user. On a hit,
+     * privacyIDEA rotates the cookie and the new value is passed on to the browser.
+     *
+     * @return true if the second factor can be skipped
+     */
+    boolean isRememberedDevice(AuthenticationFlowContext context, Pair pair, UserModel user, Map<String, String> headers)
+    {
+        String cookie = RememberDevice.readCookie(context);
+        if (StringUtil.isBlank(cookie))
+        {
+            return false;
+        }
+        if (!RememberDevice.isValidCookieValue(cookie))
+        {
+            // The browser sends the value, and it must not go into a header of a request to privacyIDEA
+            error("Remember device: the browser sent an invalid " + RememberDevice.COOKIE_NAME + " cookie. It is ignored " +
+                  "and removed.");
+            pair.rememberDevice().clearBrowserCookie(context);
+            return false;
+        }
+        Map<String, String> recognitionHeaders = new LinkedHashMap<>(headers);
+        pair.rememberDevice().addRecognitionData(recognitionHeaders, cookie);
+        PIResponse response = pair.privacyIDEA().rememberDeviceCheck(user.getUsername(), recognitionHeaders);
+        pair.rememberDevice().relay(context, response);
+        if (response != null && response.value)
+        {
+            context.getAuthenticationSession().setUserSessionNote("privacyidea_authentication_method", "remember_device");
+            log("Remember device: privacyIDEA recognized the device of " + user.getUsername() + ", skipping the second factor.");
+            return true;
+        }
+        log("Remember device: privacyIDEA did not recognize the device of " + user.getUsername() + ".");
+        return false;
+    }
+
+    /**
+     * Passkey autofill: if the form shows the first step of this provider (username, and password), gets a new passkey
+     * challenge from privacyIDEA. The browser offers the user's passkeys in the autofill of the username field
+     * (WebAuthn conditional mediation), and a chosen passkey is checked like a passkey login. Does nothing for other
+     * forms or if the feature is off.
+     *
+     * @param context AuthenticationFlowContext
+     * @param pair    privacyIDEA instance and configuration of the realm
+     * @param piForm  the form to show, which gets the challenge
+     */
+    void addPasskeyMediation(AuthenticationFlowContext context, Pair pair, AuthenticationForm piForm)
+    {
+        piForm.setPasskeyMediationChallenge(null);
+        Configuration config = pair.configuration();
+        if (!piForm.isFirstStep() || !config.isPasskeyMediation() || config.isDisablePasskeyLogin())
+        {
+            return;
+        }
+        PIResponse response = pair.privacyIDEA().validateInitialize("passkey");
+        if (response == null || StringUtil.isBlank(response.passkeyChallenge))
+        {
+            error("Passkey autofill: privacyIDEA returned no passkey challenge.");
+            return;
+        }
+        piForm.setPasskeyMediationChallenge(response.passkeyChallenge);
+        context.getAuthenticationSession().setAuthNote(NOTE_PASSKEY_TRANSACTION_ID, response.transactionID);
+    }
+
+    private void offerRememberDevice(AuthenticationSessionModel authenticationSession, AuthenticationForm piForm)
+    {
+        authenticationSession.setAuthNote(NOTE_REMEMBER_DEVICE_OFFERED, TRUE);
+        piForm.setRememberDeviceOffered(true);
     }
 
     @Override

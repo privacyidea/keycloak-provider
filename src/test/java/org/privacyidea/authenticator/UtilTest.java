@@ -18,6 +18,8 @@
  */
 package org.privacyidea.authenticator;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -154,6 +156,157 @@ public class UtilTest
         assertTrue(form.isPushAvailable());
         assertEquals("tx-push-1", capture.notes.get(Const.NOTE_PUSH_TRANSACTION_ID));
         assertNull(capture.notes.get(Const.NOTE_OTP_TRANSACTION_ID));
+    }
+
+    @Test
+    public void pollInBrowserGetsOnlyAUrlThatTheBrowserCanUse()
+    {
+        // The form with the URL goes into every login page. PrivacyIDEA URL, URL for Poll in Browser (null: not set),
+        // expected URL in the form (null: Poll in Browser is not used, and the login is the same as with it off)
+        Object[][] table = {
+                {"https://pi.example.com", null, "https://pi.example.com"},
+                {" https://pi.example.com/ \n", null, "https://pi.example.com/"},
+                {"https://pi.example.com", " https://poll.example.com/pi ", "https://poll.example.com/pi"},
+                {"https://user:secret@pi.example.com", null, null},
+                {"https://user@pi.example.com", null, null},
+                {"https://:secret@pi.example.com", null, null},
+                {"https://pi.example.com", "https://user:secret@poll.example.com", null},
+                {"https://pi.example.com", "poll.example.com", null},
+                {"https://pi.example.com", "https://poll.example.com?x=1", null},
+                {"https://pi.example.com", "https://poll.example.com#x", null},
+                {"https://pi.example.com", "javascript:alert(1)", null},
+                // The page puts the URL into a JavaScript string: JavaScript reads this host as evil.example
+                {"https://pi.example.com", "https://poll.example.com\\@evil.example", null},
+                {"https://pi.example.com", "https://poll.example.com/pi\\", null},
+                {"https://pi.example.com", "https://poll.example.com/p\ti", null},
+                {"https://pi.example.com", "https://poll.example.com/p i", null},
+                {"https://pi.example.com", "https://poll.example.com/p\"i", null},
+                {"https://pi.example.com", "https://poll.example.com/p'i", null},
+                {"https://pi.example.com", "https://poll.example.com/p<i", null},
+                {"https://pi.example.com", "https://poll.example.com/p&i", null},
+                {"https://pi.example.com/p\\i", null, null},
+                {"https://pi.example.com", "https://poll.example.com/p>i", null},
+                {"https://pi.example.com", "https://poll.example.com/p\u007fi", null},
+                // OkHttp reads these as https://poll.example.com. The browser reads them as a path on the Keycloak host.
+                {"https://pi.example.com", "https:poll.example.com", null},
+                {"https://pi.example.com", "https:/poll.example.com", null},
+                {"https:pi.example.com", null, null},
+                {"https://pi.example.com", "HTTPS://poll.example.com/pi", "HTTPS://poll.example.com/pi"},
+                {"https://pi.example.com", "http://poll.example.com:8080/pi", "http://poll.example.com:8080/pi"},
+                {"https://pi.example.com", "https://poll.example.com/p%20i", "https://poll.example.com/p%20i"},
+                // OkHttp reads these hosts as names. The browser reads them as IPv4 addresses, here 127.0.0.1, 8.0.0.1 and
+                // 1.2.3.4, or refuses the URL.
+                {"https://pi.example.com", "https://0x7f.1", null},
+                {"https://pi.example.com", "https://2130706433/pi", null},
+                {"https://pi.example.com", "https://127.1", null},
+                {"https://pi.example.com", "https://010.0.0.1", null},
+                {"https://pi.example.com", "https://1.2.3.4.", null},
+                {"https://pi.example.com", "https://example.123", null},
+                {"https://pi.example.com", "https://poll.example.0x10", null},
+                {"https://0x7f.1:5000", null, null},
+                // The browser refuses these characters in a host. OkHttp accepts them.
+                {"https://pi.example.com", "https://poll^example.com", null},
+                {"https://pi.example.com", "https://poll|example.com", null},
+                // OkHttp polls poss.example.com, the browser xn--po-hia.example.com. A percent-encoded host can give the same.
+                {"https://pi.example.com", "https://poß.example.com", null},
+                {"https://pi.example.com", "https://po%6Cl.example.com", null},
+                // Both read these hosts in the same way
+                {"https://pi.example.com", "https://127.0.0.1:5000/pi", "https://127.0.0.1:5000/pi"},
+                {"https://pi.example.com", "https://192.168.0.10", "https://192.168.0.10"},
+                {"https://pi.example.com", "https://[::1]:5000/pi", "https://[::1]:5000/pi"},
+                {"https://pi.example.com", "https://poll.example.com./pi", "https://poll.example.com./pi"},
+                {"https://pi.example.com", "https://poll_1.example.com", "https://poll_1.example.com"},
+                {"https://pi.example.com", "https://1.example.com", "https://1.example.com"},
+        };
+        for (Object[] row : table)
+        {
+            Map<String, String> map = new HashMap<>();
+            map.put(Const.CONFIG_SERVER, (String) row[0]);
+            map.put(Const.CONFIG_POLL_IN_BROWSER, "true");
+            if (row[1] != null)
+            {
+                map.put(Const.CONFIG_POLL_IN_BROWSER_URL, (String) row[1]);
+            }
+            Configuration cfg = new Configuration(map);
+            Capture capture = new Capture();
+            AuthenticationForm emptyForm = new AuthenticationForm(cfg);
+            String message = Arrays.toString(row);
+            assertFalse(message, emptyForm.toString().contains("secret") || emptyForm.toString().contains("user@"));
+
+            AuthenticationForm form = util.evaluateResponse(challengeResponse("push", "poll", "PIPU001", "tx-push-1"),
+                                                            contextWithSession(capture.session), emptyForm, cfg);
+
+            assertEquals(message, row[2] != null, form.isPollInBrowserAvailable());
+            assertEquals(message, row[2] != null, cfg.pollInBrowser());
+            // Poll in Browser shows the OTP page and polls in the background. Without it, the push page polls.
+            assertEquals(message, row[2] != null ? Mode.OTP : Mode.PUSH, form.getMode());
+            if (row[2] != null)
+            {
+                assertEquals(message, row[2], form.getPollInBrowserURL());
+            }
+            assertFalse(message, form.toString().contains("secret") || form.toString().contains("user@"));
+        }
+    }
+
+    @Test
+    public void serverUrlIsTrimmed()
+    {
+        assertEquals("https://pi.example.com", new Configuration(Map.of(Const.CONFIG_SERVER, " https://pi.example.com\t")).serverURL());
+        assertNull(new Configuration(new HashMap<>()).serverURL());
+    }
+
+    @Test
+    public void pollInBrowserPromptHasNoEmptyPart()
+    {
+        Map<String, String> map = new HashMap<>();
+        map.put(Const.CONFIG_SERVER, "https://pi.example.com");
+        map.put(Const.CONFIG_POLL_IN_BROWSER, "true");
+        Configuration cfg = new Configuration(map);
+
+        // Only a push: the prompt is that of the push
+        AuthenticationForm form = util.evaluateResponse(challengeResponse("push", "poll", "PIPU001", "tx-1"),
+                                                        contextWithSession(new Capture().session), new AuthenticationForm(cfg), cfg);
+        assertEquals("message", form.getOtpMessage());
+
+        // An OTP and a push: both prompts
+        PIResponse both = challengeResponse("hotp", "interactive", "HOTP1", "tx-1");
+        both.multiChallenge.add(new Challenge("PIPU001", "push message", "poll", "", "tx-1", "push"));
+        form = util.evaluateResponse(both, contextWithSession(new Capture().session), new AuthenticationForm(cfg), cfg);
+        assertEquals("message. push message", form.getOtpMessage());
+    }
+
+    @Test
+    public void pushNoteNamesOnlyThePushOfTheLastAnswer()
+    {
+        Capture capture = new Capture();
+        AuthenticationFlowContext context = contextWithSession(capture.session);
+        util.evaluateResponse(challengeResponse("push", "poll", "PIPU001", "tx-1"), context, new AuthenticationForm(config), config);
+        assertEquals("tx-1", capture.notes.get(Const.NOTE_PUSH_TRANSACTION_ID));
+        PIResponse smartphone = challengeResponse("smartphone", "poll", "SMPH001", "tx-2");
+        util.evaluateResponse(smartphone, context, new AuthenticationForm(config), config);
+        assertEquals("tx-2", capture.notes.get(Const.NOTE_PUSH_TRANSACTION_ID));
+
+        // A later answer without a push: no page of the login offers the older push, so nothing polls it
+        util.evaluateResponse(challengeResponse("hotp", "interactive", "HOTP1", "tx-3"), context,
+                              new AuthenticationForm(config), config);
+        assertNull(capture.notes.get(Const.NOTE_PUSH_TRANSACTION_ID));
+    }
+
+    @Test
+    public void onlyAnAnswerThatOpensAnEnrollmentNamesItsTransaction()
+    {
+        Capture capture = new Capture();
+        AuthenticationFlowContext context = contextWithSession(capture.session);
+        PIResponse enrollment = challengeResponse("push", "poll", "PIPU001", "tx-E");
+        enrollment.isEnrollViaMultichallenge = true;
+        enrollment.isEnrollViaMultichallengeOptional = true;
+        util.evaluateResponse(enrollment, context, new AuthenticationForm(config), config);
+        assertEquals("tx-E", capture.notes.get(Const.NOTE_ENROLLMENT_TRANSACTION_ID));
+
+        // A later answer with challenges and without an enrollment closes it
+        util.evaluateResponse(challengeResponse("hotp", "interactive", "HOTP1", "tx-A"), context,
+                              new AuthenticationForm(config), config);
+        assertNull(capture.notes.get(Const.NOTE_ENROLLMENT_TRANSACTION_ID));
     }
 
     @Test
@@ -310,6 +463,102 @@ public class UtilTest
                    headers.keySet().stream().noneMatch(k -> k.equalsIgnoreCase("User-Agent")));
     }
 
+    @Test
+    public void testHeaderWithControlOrNonAsciiCharacterIsNotForwarded()
+    {
+        Map<String, String> map = new HashMap<>();
+        map.put(Const.CONFIG_FORWARDED_HEADERS, "X-Forwarded-For,X-Client-Cert");
+        Configuration cfg = new Configuration(map);
+        MultivaluedHashMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+        requestHeaders.add("X-Forwarded-For", "192.0.2.10");
+        requestHeaders.add("X-Client-Cert", "CN=Müller");
+        requestHeaders.add(Const.HEADER_ACCEPT_LANGUAGE, "de\r\nX-Injected: 1");
+
+        Map<String, String> headers = util.getHeaders(contextWithRequestHeaders(mock(AuthenticationSessionModel.class),
+                                                                                requestHeaders), cfg);
+
+        assertEquals("192.0.2.10", headers.get("X-Forwarded-For"));
+        assertFalse(headers.containsKey("X-Client-Cert"));
+        assertFalse(headers.containsKey(Const.HEADER_ACCEPT_LANGUAGE));
+    }
+
+    @Test
+    public void testCustomHeaderWithAnInvalidNameIsNotSent()
+    {
+        Map<String, String> map = new HashMap<>();
+        // The space before "=" is trimmed. A space inside the name, or another character that OkHttp refuses in a name,
+        // drops the header instead of ending every login with an exception.
+        map.put(Const.CONFIG_CUSTOM_HEADERS, "X-Tenant = acme##X Bad=1##X-\u00dcml=2##X-Ok=3");
+        Configuration cfg = new Configuration(map);
+
+        // The Keycloak log names the header also without "Enable Logging"
+        List<String> logged = new ArrayList<>();
+        java.util.logging.Logger utilLog = java.util.logging.Logger.getLogger(Util.class.getName());
+        java.util.logging.Handler handler = new java.util.logging.Handler()
+        {
+            @Override
+            public void publish(java.util.logging.LogRecord record)
+            {
+                logged.add(record.getMessage());
+            }
+
+            @Override
+            public void flush()
+            {
+            }
+
+            @Override
+            public void close()
+            {
+            }
+        };
+        utilLog.addHandler(handler);
+        Map<String, String> headers;
+        try
+        {
+            headers = util.getHeaders(contextWithEmptyRequestHeaders(mock(AuthenticationSessionModel.class)), cfg);
+        }
+        finally
+        {
+            utilLog.removeHandler(handler);
+        }
+
+        assertEquals(" acme", headers.get("X-Tenant"));
+        assertEquals("3", headers.get("X-Ok"));
+        assertEquals(2, headers.size());
+        assertEquals(2, logged.size());
+        assertTrue(logged.get(0) + logged.get(1), logged.stream().anyMatch(m -> m.contains("'X Bad'")));
+        assertTrue(logged.get(0) + logged.get(1), logged.stream().anyMatch(m -> m.contains("'X-\u00dcml'")));
+    }
+
+    @Test
+    public void testForwardedHeaderNamesAreTrimmed()
+    {
+        Map<String, String> map = new HashMap<>();
+        map.put(Const.CONFIG_FORWARDED_HEADERS, "X-Forwarded-For, X-Real-IP ,");
+        Configuration cfg = new Configuration(map);
+        MultivaluedHashMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+        requestHeaders.add("X-Forwarded-For", "192.0.2.10");
+        requestHeaders.add("X-Real-IP", "192.0.2.11");
+
+        Map<String, String> headers = util.getHeaders(contextWithRequestHeaders(mock(AuthenticationSessionModel.class),
+                                                                                requestHeaders), cfg);
+
+        assertEquals("192.0.2.10", headers.get("X-Forwarded-For"));
+        assertEquals("192.0.2.11", headers.get("X-Real-IP"));
+    }
+
+    @Test
+    public void testHeaderNameRuleIsTheOneOfOkHttp()
+    {
+        assertTrue(Util.isValidHeaderName("X-Api_Key.1"));
+        assertTrue(Util.isValidHeaderName("!#$%&'*+-.^_`|~"));
+        for (String name : new String[]{null, "", " ", "X Bad", "X-Bad ", "X:Bad\t", "X-\u00dc", "X-\u007f"})
+        {
+            assertFalse(String.valueOf(name), Util.isValidHeaderName(name));
+        }
+    }
+
     /**
      * Build a CHALLENGE PIResponse with a single challenge. {@code preferredClientMode} uses the provider-side
      * (already-translated) mode names the wire parser produces: "poll" -> "push", "interactive" -> "otp".
@@ -367,6 +616,12 @@ public class UtilTest
     /** Context whose request-headers chain is mocked to return an empty header map (for getHeaders tests). */
     private static AuthenticationFlowContext contextWithEmptyRequestHeaders(AuthenticationSessionModel session)
     {
+        return contextWithRequestHeaders(session, new MultivaluedHashMap<>());
+    }
+
+    private static AuthenticationFlowContext contextWithRequestHeaders(AuthenticationSessionModel session,
+                                                                       MultivaluedHashMap<String, String> requestHeaders)
+    {
         AuthenticationFlowContext context = contextWithSession(session);
         KeycloakSession keycloakSession = mock(KeycloakSession.class);
         KeycloakContext keycloakContext = mock(KeycloakContext.class);
@@ -374,7 +629,7 @@ public class UtilTest
         when(context.getSession()).thenReturn(keycloakSession);
         when(keycloakSession.getContext()).thenReturn(keycloakContext);
         when(keycloakContext.getRequestHeaders()).thenReturn(httpHeaders);
-        when(httpHeaders.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
+        when(httpHeaders.getRequestHeaders()).thenReturn(requestHeaders);
         return context;
     }
 
@@ -392,6 +647,8 @@ public class UtilTest
                 notes.put(inv.getArgument(0), inv.getArgument(1));
                 return null;
             }).when(session).setAuthNote(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+            org.mockito.Mockito.doAnswer(inv -> notes.remove(inv.<String>getArgument(0)))
+                               .when(session).removeAuthNote(org.mockito.ArgumentMatchers.anyString());
         }
     }
 

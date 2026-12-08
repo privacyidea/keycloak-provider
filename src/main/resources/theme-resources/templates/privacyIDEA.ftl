@@ -18,14 +18,24 @@
     <#elseif section = "header">
         ${msg("loginTitleHtml", (realm.displayName!'')?has_content?then(realm.displayName, realm.name))}
     <#elseif section = "form">
+        <#-- The WebAuthn or passkey dialog starts by itself only if the user could tick the remember device box first:
+             the box does not show, or a click of the user (passkey button, mode button) opened this page -->
+        <#assign dialogAutoStart = !authenticationForm.rememberDeviceOffered || authenticationForm.dialogRequested>
+        <#-- A page with an error never starts a WebAuthn or passkey dialog by itself, also not a passkey registration.
+             Thus a refused request does not repeat itself without a click of the user. -->
+        <#assign pageHasError = authenticationForm.errorMessage?has_content || (message?has_content && message.type = "error")>
+        <#-- Nor does a page that must not send itself, because the next request gets a refusal again, for example while
+             brute force protection locks the user -->
+        <#assign noDialogStart = pageHasError || authenticationForm.autoSubmitStopped>
         <form id="kc-otp-login-form" onsubmit="submitForm();"
               class="${properties.kcFormClass!}"
               action="${url.loginAction}" method="post">
             <div class="${properties.kcFormGroupClass!}">
                 <div class="${properties.kcInputWrapperClass!}">
                     <!-- IMAGES AND PROMPTS -->
-                    <!-- Show images if there is no error message, or if push has not been accepted yet -->
-                    <#if !authenticationForm.errorMessage?has_content || authenticationForm.errorMessage == "push_auth_not_verified">
+                    <!-- Show images if there is no error message, or if the push has not been accepted yet -->
+                    <#if !authenticationForm.errorMessage?has_content || authenticationForm.errorMessage == "push_auth_not_verified"
+                         || authenticationForm.errorMessage == "push_pending">
                         <#if authenticationForm.mode = "push" && !(authenticationForm.passkeyRegistration?has_content)>
                             <#if authenticationForm.pushImage?has_content>
                                 <div class="center-text">
@@ -58,6 +68,12 @@
                         <#elseif authenticationForm.mode = "password" && !(authenticationForm.passkeyRegistration?has_content)>
                             <h4 class="bold-text">${msg('privacyidea.passwordPrompt')}</h4>
                         </#if>
+                        <!-- With Poll in Browser, a post without a credential, by Sign In or by the browser poll, found the
+                             push not answered yet. The page polls on. A push page sends itself again and shows its own
+                             prompt, so it never gets this text. -->
+                        <#if authenticationForm.errorMessage?has_content && authenticationForm.errorMessage == "push_pending">
+                            <p style="color:red;">${msg('privacyidea.pushNotYetVerified')}</p>
+                        </#if>
                         <!-- ENROLLMENT LINK & CANCEL ENROLLMENT -->
                         <#if authenticationForm.enrollmentLink?has_content>
                             <a href="${authenticationForm.enrollmentLink}"
@@ -75,9 +91,7 @@
                             <div class="${properties.kcLabelWrapperClass!}">
                                 <label for="login-error">
                                     <span class="${properties.kcLabelClass!}">
-                                        <#if authenticationForm.errorMessage == "push_auth_not_verified">
-                                            <p style="color:red;">${msg('privacyidea.pushNotYetVerified')}</p>
-                                        <#elseif authenticationForm.errorMessage == "passkey_authentication_failed">
+                                        <#if authenticationForm.errorMessage == "passkey_authentication_failed">
                                             <p style="color:red;">${msg('privacyidea.passkeyAuthenticationFailed')}</p>
                                         <#else>
                                             ${authenticationForm.errorMessage}
@@ -96,7 +110,8 @@
                             </div>
                             <div class="${properties.kcInputWrapperClass!}">
                                 <input id="username" name="username" type="text" class="${properties.kcInputClass!}"
-                                       value="" autofocus/>
+                                       value="" autofocus
+                                       autocomplete="username<#if authenticationForm.passkeyMediationChallenge?has_content> webauthn</#if>"/>
                             </div>
                         </div>
                     </#if>
@@ -132,20 +147,38 @@
                             </div>
                         </div>
                     </#if>
-                    <!-- Passkey Registration (enroll_via_multichallenge) with retry button -->
+                    <!-- Passkey Registration (enroll_via_multichallenge) with retry button. A page with an error does not
+                         start the registration by itself, so that a refused registration does not repeat without a click. -->
                     <#if authenticationForm.passkeyRegistration?has_content>
+                        <#if !noDialogStart>
                         <script>
                             registerPasskey("${authenticationForm.passkeyRegistration}");
                         </script>
+                        </#if>
                         <input class="pf-v5-c-button pf-m-primary pf-m-block" id="retryPasskeyRegistration"
                                value="${msg('privacyidea.passkeyRegisterRetryButton')}" name="retryPasskeyRegistration"
                                type="button" onclick="registerPasskey('${authenticationForm.passkeyRegistration}')"/>
                     </#if>
+                    <!-- REMEMBER DEVICE: only offered with the second factor, after a password check in this login -->
+                    <#if authenticationForm.rememberDeviceOffered && ["otp", "push", "webauthn", "passkey"]?seq_contains(authenticationForm.mode)
+                    && !(authenticationForm.passkeyRegistration?has_content)>
+                        <div class="checkbox">
+                            <label for="rememberDevice">
+                                <input id="rememberDevice" name="rememberDevice" type="checkbox" value="on"
+                                       <#if authenticationForm.rememberDeviceChecked>checked</#if>/>
+                                ${msg('privacyidea.rememberDevice')}
+                            </label>
+                        </div>
+                    </#if>
                 </div>
             </div>
 
-            <!-- Sign In Button -->
-            <#if !(["passkey", "push", "passkeyonly"]?seq_contains(authenticationForm.mode))
+            <!-- Sign In Button. A push page has it only when it does not send itself: then a click checks the push. A
+                 passkey page has it only when Poll in Browser stopped: then a click polls the push again. -->
+            <#if (!(["passkey", "push", "passkeyonly"]?seq_contains(authenticationForm.mode))
+                  || (authenticationForm.mode = "push" && authenticationForm.autoSubmitStopped)
+                  || (authenticationForm.mode = "passkey" && authenticationForm.autoSubmitStopped
+                      && authenticationForm.pollInBrowserAvailable))
             && !(authenticationForm.passkeyRegistration?has_content)>
                 <div id="kc-username" class="${properties.kcFormGroupClass!}">
                     <input class="pf-v5-c-button pf-m-primary pf-m-block" name="login" id="kc-login"
@@ -169,21 +202,29 @@
                 </div>
             </#if>
 
-                <!-- Passkey Authentication with retry button -->
-            <#if authenticationForm.passkeyChallenge?has_content && (!authenticationForm.errorMessage?has_content
-            || authenticationForm.errorMessage == "passkey_authentication_failed")>
+                <!-- Passkey Authentication with retry button. Also on a page with an error, because such a page does not
+                     start the passkey dialog by itself. -->
+            <#if authenticationForm.passkeyChallenge?has_content>
 
             <input class="pf-v5-c-button pf-m-primary pf-m-block" id="retryPasskeyAuthentication"
-                   value="${msg('privacyidea.passkeyRetryButton')}" name="retryPasskeyAuthentication" type="button"
+                   value="${dialogAutoStart?then(msg('privacyidea.passkeyRetryButton'), msg('privacyidea.passkeyInitiateButton'))}"
+                   name="retryPasskeyAuthentication" type="button"
                    onclick="passkeyAuthentication('${authenticationForm.passkeyChallenge}', '${authenticationForm.mode}')"/>
             <input class="pf-v5-c-button pf-m-block" id="resetAuthentication"
                    value="${msg('privacyidea.resetLogin')}" name="resetAuthentication" type="button"
                    onclick="authenticationReset()"/>
             </#if>
                 <!-- Only trigger passkey authentication automatically if there has been no error before -->
-            <#if authenticationForm.passkeyChallenge?has_content && !authenticationForm.errorMessage?has_content>
+            <#if authenticationForm.passkeyChallenge?has_content && !noDialogStart && dialogAutoStart>
                 <script>
                     passkeyAuthentication("${authenticationForm.passkeyChallenge}", "${authenticationForm.mode}");
+                </script>
+            </#if>
+                <!-- Passkey autofill (conditional mediation) on the first form: the browser offers the passkeys
+                     in the autofill of the username field -->
+            <#if authenticationForm.passkeyMediationChallenge?has_content>
+                <script>
+                    startPasskeyMediation("${authenticationForm.passkeyMediationChallenge}");
                 </script>
             </#if>
             </#if> <!-- ENDIF PASSKEY DISABLED -->
@@ -195,27 +236,44 @@
                     setAutoSubmit("${authenticationForm.autoSubmitLength}");
                 </script>
             </#if>
-            <!-- PUSH POLLING-->
-            <#if authenticationForm.mode = "push">
+            <!-- PUSH POLLING: not after a refusal that the next request gets again -->
+            <#if authenticationForm.mode = "push" && !authenticationForm.autoSubmitStopped>
                 <script>
                     setPushReload(${authenticationForm.pollInterval});
                 </script>
             </#if>
-            <#if authenticationForm.pollInBrowserAvailable>
+            <#if authenticationForm.pollInBrowserAvailable && !authenticationForm.autoSubmitStopped>
                 <script>
                     startPollingInBrowser("${authenticationForm.pollInBrowserURL}", "${authenticationForm.transactionId}", "${url.resourcesPath}");
                 </script>
             </#if>
-            <!-- WEBAUTHN -->
+            <!-- WEBAUTHN: a page with an error does not start the dialog by itself. A button starts it. -->
             <#if authenticationForm.mode = "webauthn" && authenticationForm.webAuthnSignRequest?has_content>
+                <#if dialogAutoStart && !noDialogStart>
                 <script>
                     webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}');
                 </script>
+                </#if>
+                <#if authenticationForm.passkeyChallenge?has_content || authenticationForm.passkeyRegistration?has_content
+                     || authenticationForm.enrollViaMultichallenge>
+                <#-- The other login options with their WebAuthn button do not show on this page. This button starts
+                     WebAuthn after the remember device box, after a cancel, or after a passkey dialog -->
+                <input class="pf-v5-c-button pf-m-block" id="webAuthnStartButton" type="button"
+                       onclick="webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}')"
+                       value="${msg('privacyidea.webauthnButton')}"/>
+                </#if>
             </#if>
 
-            <!-- PASSKEY ONLY MODE -->
+            <!-- PASSKEY ONLY MODE: the passkey login starts by itself. After an error, or on a page that must not send
+                 itself, a button starts it. -->
             <#if authenticationForm.mode = "passkeyonly" && !authenticationForm.passkeyRegistration?has_content>
-                <script>requestPasskeyLogin()</script>
+                <#if noDialogStart>
+                    <input class="pf-v5-c-button pf-m-primary pf-m-block" id="retryPasskeyLogin"
+                           name="retryPasskeyLogin" type="button" onclick="requestPasskeyLogin()"
+                           value="${msg('privacyidea.passkeyRetryButton')}"/>
+                <#else>
+                    <script>requestPasskeyLogin()</script>
+                </#if>
             </#if>
 
             <!-- OTHER LOGIN OPTIONS DIV -->

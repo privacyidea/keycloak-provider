@@ -20,6 +20,7 @@
 package org.privacyidea.authenticator;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 
 /**
  * This class holds the data that gets passed from js (/freemarker) back to java. It is assembled in js, serialized to json
@@ -39,12 +40,22 @@ public class AuthenticationFormResult
     public String origin = null;
     public String passkeyRegistrationResponse = null;
     public boolean enrollmentViaMultichallengeCancelled = false;
+    // The browser poll of Poll in Browser saw an answer to the push and sent the form. Without it, the user sent the form.
+    public boolean pollInBrowserAnswered = false;
 
     public String toString() {
         return new Gson().toJson(this);
     }
 
+    /**
+     * @param json the result that the browser sent
+     * @return the result, or null for an empty or a broken result
+     */
     public static AuthenticationFormResult fromJson(String json) {
-        return new Gson().fromJson(json, AuthenticationFormResult.class);
+        try {
+            return new Gson().fromJson(json, AuthenticationFormResult.class);
+        } catch (JsonParseException e) {
+            return null;
+        }
     }
 }
