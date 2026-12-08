@@ -77,6 +77,7 @@ import static org.privacyidea.PIConstants.AUTH_FORM;
 import static org.privacyidea.PIConstants.AUTH_FORM_RESULT;
 import static org.privacyidea.PIConstants.PASSWORD;
 import static org.privacyidea.PIConstants.USERNAME;
+import static org.privacyidea.authenticator.Const.AUTH_FORM_DATA;
 import static org.privacyidea.authenticator.Const.FORM_FILE_NAME;
 import static org.privacyidea.authenticator.Const.FORM_OTP;
 import static org.privacyidea.authenticator.Const.FORM_REMEMBER_DEVICE;
@@ -420,8 +421,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // Prepare the form and auth notes to pass infos to the UI and the next step
         authenticationSession.setAuthNote(NOTE_COUNTER, "0");
         addPasskeyMediation(context, currentPair, piForm);
-        context.form().setAttribute(AUTH_FORM, piForm);
-        Response responseForm = context.form().createForm(FORM_FILE_NAME);
+        Response responseForm = createForm(context.form(), piForm);
 
         context.challenge(responseForm);
     }
@@ -669,7 +669,6 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         }
 
         Map<String, String> headers = util.getHeaders(context, config);
-        kcForm.setAttribute(AUTH_FORM, piForm);
 
         // Remember device opt-in: privacyIDEA issues the cookie on a successful /validate/check with this parameter.
         // The java-client sends the API key, which privacyIDEA also needs for this, with every request.
@@ -716,8 +715,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 kcForm.setError(MSG_AUTH_FAILED);
             }
-            kcForm.setAttribute(AUTH_FORM, piForm);
-            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            context.forceChallenge(createForm(kcForm, piForm));
             return;
         }
 
@@ -755,7 +753,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                                 error("User " + response.username + " not found in realm " + context.getRealm().getName());
                                 kcForm.setError(MSG_USER_NOT_FOUND);
                                 addPasskeyMediation(context, pair, piForm);
-                                Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                                Response responseForm = createForm(kcForm, piForm);
                                 context.challenge(responseForm);
                                 return;
                             }
@@ -766,9 +764,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                                 error("The passkey belongs to " + response.username + ", but this login is for " +
                                       currentUser.getUsername() + ".");
                                 piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
-                                kcForm.setAttribute(AUTH_FORM, piForm);
                                 // No credential of the user of this login was rejected, so this is not a failed login
-                                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                                context.forceChallenge(createForm(kcForm, piForm));
                                 return;
                             }
                             context.clearUser();
@@ -781,9 +778,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                             error("privacyIDEA accepted a passkey, but named no user. This login is for " +
                                   context.getUser().getUsername() + ".");
                             piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
-                            kcForm.setAttribute(AUTH_FORM, piForm);
                             // No credential of the user of this login was rejected, so this is not a failed login
-                            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                            context.forceChallenge(createForm(kcForm, piForm));
                             return;
                         }
                         if (context.getUser() == null)
@@ -801,8 +797,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     else if (response.authentication == AuthenticationStatus.CHALLENGE)
                     {
                         piForm = util.evaluateResponse(response, context, piForm, config);
-                        kcForm.setAttribute(AUTH_FORM, piForm);
-                        Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                        Response responseForm = createForm(kcForm, piForm);
                         context.challenge(responseForm);
                         return;
                     }
@@ -810,8 +805,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     {
                         piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
                         addPasskeyMediation(context, pair, piForm);
-                        kcForm.setAttribute(AUTH_FORM, piForm);
-                        Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                        Response responseForm = createForm(kcForm, piForm);
                         if (response.error != null)
                         {
                             // privacyIDEA checked no passkey, so this is not a failed login
@@ -839,9 +833,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 piForm.setMode(Mode.PASSKEY);
                 // The user clicked the passkey button, so the remember device box was there to tick before
                 piForm.setDialogRequested(true);
-                kcForm.setAttribute(AUTH_FORM, piForm);
                 authenticationSession.setAuthNote(NOTE_PASSKEY_TRANSACTION_ID, passkeyResponse.transactionID);
-                Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                Response responseForm = createForm(kcForm, piForm);
                 context.challenge(responseForm);
                 return;
             }
@@ -887,8 +880,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // request must not go on to /validate/check
                 kcForm.setError(passkeyResponse != null && passkeyResponse.error != null ? passkeyResponse.error.message
                                                                                         : MSG_AUTH_FAILED);
-                kcForm.setAttribute(AUTH_FORM, piForm);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
         }
@@ -906,8 +898,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 logger.error("The form cancels an enrollment, but this login has no open enrollment.");
                 piForm.setEnrollViaMultichallengeOptional(false);
                 kcForm.setError(MSG_AUTH_FAILED);
-                kcForm.setAttribute(AUTH_FORM, piForm);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
             PIResponse piResponse = privacyIDEA.validateCheckCancelEnrollment(transactionID, headers);
@@ -920,8 +911,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             // No answer, an error or no acceptance: no credential of the user was rejected, and the request must not go on
             // to /validate/check with the OTP field
             kcForm.setError(piResponse != null && piResponse.error != null ? piResponse.error.message : MSG_AUTH_FAILED);
-            kcForm.setAttribute(AUTH_FORM, piForm);
-            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            context.forceChallenge(createForm(kcForm, piForm));
             return;
         }
 
@@ -935,8 +925,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 logger.error("Username was requested but has not been provided!");
                 kcForm.setError(MSG_USERNAME_REQUIRED);
                 addPasskeyMediation(context, pair, piForm);
-                kcForm.setAttribute(AUTH_FORM, piForm);
-                Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                Response responseForm = createForm(kcForm, piForm);
                 context.challenge(responseForm);
                 return;
             }
@@ -951,8 +940,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // before the lookup, so that the time of the answer does not tell whether the user exists.
                 kcForm.setError(MSG_INVALID_CREDENTIALS);
                 addPasskeyMediation(context, pair, piForm);
-                kcForm.setAttribute(AUTH_FORM, piForm);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
             UserModel userModel;
@@ -972,8 +960,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 authenticationSession.removeAuthNote(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME);
                 kcForm.setError(MSG_INVALID_CREDENTIALS);
                 addPasskeyMediation(context, pair, piForm);
-                kcForm.setAttribute(AUTH_FORM, piForm);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
             if (userModel == null)
@@ -987,8 +974,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 }
                 kcForm.setError(MSG_INVALID_CREDENTIALS);
                 addPasskeyMediation(context, pair, piForm);
-                kcForm.setAttribute(AUTH_FORM, piForm);
-                Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                Response responseForm = createForm(kcForm, piForm);
                 context.challenge(responseForm);
                 return;
             }
@@ -1002,8 +988,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     refuseLockedUser(context, userModel, bruteForceError);
                     kcForm.setError(MSG_INVALID_CREDENTIALS);
                     addPasskeyMediation(context, pair, piForm);
-                    kcForm.setAttribute(AUTH_FORM, piForm);
-                    context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                    context.forceChallenge(createForm(kcForm, piForm));
                     return;
                 }
                 String password = formData.getFirst(PASSWORD);
@@ -1013,8 +998,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     logger.debug("User " + username + " tried to authenticate with a wrong password.");
                     kcForm.setError(MSG_INVALID_CREDENTIALS);
                     addPasskeyMediation(context, pair, piForm);
-                    kcForm.setAttribute(AUTH_FORM, piForm);
-                    Response responseForm = kcForm.createForm(FORM_FILE_NAME);
+                    Response responseForm = createForm(kcForm, piForm);
                     context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, responseForm);
                     return;
                 }
@@ -1062,7 +1046,6 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         {
             piForm.setDialogRequested(true);
         }
-        kcForm.setAttribute(AUTH_FORM, piForm);
         boolean fido2Used = false;
 
         // The first form was done in this request. Then this request checks no credential of the second step.
@@ -1077,7 +1060,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             stopAutomaticSubmit(piForm);
             showSecondStep(piForm);
             kcForm.setError(MSG_AUTH_FAILED);
-            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            context.forceChallenge(createForm(kcForm, piForm));
             return;
         }
 
@@ -1129,7 +1112,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // nothing counts. The page shows again, says that the push is not answered yet and polls on. It does not
                 // start a dialog by itself.
                 piForm.setErrorMessage(MSG_PUSH_PENDING);
-                context.challenge(kcForm.createForm(FORM_FILE_NAME));
+                context.challenge(createForm(kcForm, piForm));
                 return;
             }
             else if (pollInBrowserAnswer)
@@ -1138,7 +1121,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // must not send itself again. A click on Sign In polls again.
                 stopAutomaticSubmit(piForm);
                 kcForm.setError(MSG_PUSH_FAILED);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
             else if (pollTransactionStatus != ChallengeStatus.pending)
@@ -1206,7 +1189,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 showSecondStep(piForm);
                 kcForm.setError(response.error.message);
                 addPasskeyMediation(context, pair, piForm);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
             if (pushChecked && response.authentication == AuthenticationStatus.REJECT)
@@ -1215,7 +1198,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // again: the poll says accept or pending, and each check is refused and counts.
                 forgetFinishedPush(authenticationSession, piForm);
                 kcForm.setError(StringUtil.isNotBlank(response.message) ? response.message : MSG_AUTH_FAILED);
-                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, kcForm.createForm(FORM_FILE_NAME));
+                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
                 return;
             }
             piForm = util.evaluateResponse(response, context, piForm, config);
@@ -1227,7 +1210,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             // request gets the same answer, so the page must not send itself again. A click on Sign In checks the push again.
             stopAutomaticSubmit(piForm);
             kcForm.setError(MSG_AUTH_FAILED);
-            context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+            context.forceChallenge(createForm(kcForm, piForm));
             return;
         }
 
@@ -1253,7 +1236,6 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
 
         // Prepare form for the next step, depending on what to do next. The login has a user, so no page is the first form.
         showSecondStep(piForm);
-        kcForm.setAttribute(AUTH_FORM, piForm);
         if ((piFormResult.modeChanged && !didTrigger) ||
             Mode.PUSH.equals(currentMode) && (response != null && StringUtil.isBlank(response.passkeyRegistration)))
         {
@@ -1261,18 +1243,18 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 piForm.setErrorMessage(MSG_PUSH_NOT_VERIFIED);
             }
-            context.challenge(kcForm.createForm(FORM_FILE_NAME));
+            context.challenge(createForm(kcForm, piForm));
         }
         else if (currentMode == Mode.USERNAMEPASSWORD || currentMode == Mode.USERNAME)
         {
             // Continue with 2nd step (second factor). Without challenges, showSecondStep set OTP above.
-            context.challenge(kcForm.createForm(FORM_FILE_NAME));
+            context.challenge(createForm(kcForm, piForm));
         }
         else if (response != null && StringUtil.isNotBlank(response.passkeyRegistration))
         {
             // The text of privacyIDEA asks for the registration. It is no error, so the registration starts by itself.
             kcForm.setInfo(response.message);
-            context.challenge(kcForm.createForm(FORM_FILE_NAME));
+            context.challenge(createForm(kcForm, piForm));
         }
         else
         {
@@ -1280,34 +1262,34 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             if (currentMode.equals(Mode.PUSH))
             {
                 piForm.setErrorMessage(MSG_PUSH_NOT_VERIFIED);
-                context.challenge(kcForm.createForm(FORM_FILE_NAME));
+                context.challenge(createForm(kcForm, piForm));
             }
             else if (response == null)
             {
                 // No answer from privacyIDEA: no credential was checked, so this is not a failed login
                 kcForm.setError(MSG_AUTH_FAILED);
-                context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+                context.forceChallenge(createForm(kcForm, piForm));
             }
             else if (!didTrigger)
             {
                 kcForm.setError(MSG_AUTH_FAILED);
-                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, kcForm.createForm(FORM_FILE_NAME));
+                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
             }
             // Check failed auth vs real error
             else if (response.error != null)
             {
                 piForm.setErrorMessage(response.error.message);
                 kcForm.setError(response.error.message);
-                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, kcForm.createForm(FORM_FILE_NAME));
+                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
             }
             else if (response.authentication.equals(AuthenticationStatus.REJECT))
             {
                 kcForm.setError(response.message);
-                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, kcForm.createForm(FORM_FILE_NAME));
+                context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
             }
             else
             {
-                context.challenge(kcForm.createForm(FORM_FILE_NAME));
+                context.challenge(createForm(kcForm, piForm));
             }
         }
     }
@@ -1624,8 +1606,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
     {
         piForm.setErrorMessage(MSG_PASSKEY_AUTH_FAILED);
         addPasskeyMediation(context, pair, piForm);
-        kcForm.setAttribute(AUTH_FORM, piForm);
-        context.forceChallenge(kcForm.createForm(FORM_FILE_NAME));
+        context.forceChallenge(createForm(kcForm, piForm));
     }
 
     /**
@@ -1789,6 +1770,22 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
     {
         authenticationSession.setAuthNote(NOTE_REMEMBER_DEVICE_OFFERED, TRUE);
         piForm.setRememberDeviceOffered(true);
+    }
+
+    /**
+     * Create the page of the step. The template gets the form as the attribute AUTH_FORM. A theme that renders the page
+     * with JavaScript, for example Keycloakify, cannot read that Java object. So the attribute AUTH_FORM_DATA has the
+     * same fields as a map. Both are set here, directly before the page is made, so that they show the final form.
+     *
+     * @param kcForm the login form of Keycloak
+     * @param piForm the form of the step
+     * @return the page
+     */
+    private Response createForm(LoginFormsProvider kcForm, AuthenticationForm piForm)
+    {
+        kcForm.setAttribute(AUTH_FORM, piForm);
+        kcForm.setAttribute(AUTH_FORM_DATA, piForm.toMap());
+        return kcForm.createForm(FORM_FILE_NAME);
     }
 
     @Override

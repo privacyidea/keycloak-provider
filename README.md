@@ -71,6 +71,18 @@ the following table:
 If you want to change any of the default texts for any localization, you can directly edit the corresponding file in the
 `resources\theme-resources\messsages` directory.
 
+### Themes that render the page with JavaScript
+
+A theme that renders the login page with JavaScript, for example [Keycloakify](https://www.keycloakify.dev/), cannot read the Java object `authenticationForm`. For such a theme, each page of the privacyIDEA step also has the template attribute `authenticationFormData`. It has the fields of the form as a map, and the values `firstStep` and `pollInBrowserAvailable`. A field without a value is not in the map.
+
+The page must send the same fields to Keycloak as `privacyIDEA.ftl` does:
+
+* `authenticationForm`: the form as JSON. `JSON.stringify(authenticationFormData)` gives this value.
+* `authenticationFormResult`: the result of the page as JSON, as `resources/js/pi-form.js` makes it.
+* The input fields of `privacyIDEA.ftl`, for example `otp`.
+
+Use `privacyIDEA.ftl` and `pi-form.js` as the reference.
+
 ## Manual build with source code
 
 * First, the client submodule has to be build using maven: ``mvn clean install`` in ``java-client``.

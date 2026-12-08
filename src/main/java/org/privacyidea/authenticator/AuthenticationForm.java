@@ -20,7 +20,11 @@
 package org.privacyidea.authenticator;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
+import com.google.gson.ToNumberPolicy;
+import com.google.gson.reflect.TypeToken;
+import java.util.Map;
 import org.keycloak.utils.StringUtil;
 
 /**
@@ -256,6 +260,25 @@ public class AuthenticationForm
     public String toString()
     {
         return new Gson().toJson(this);
+    }
+
+    /**
+     * The form as a map, for themes that render the page with JavaScript, for example Keycloakify. Such a theme cannot
+     * read this Java object. The map has the same fields as the JSON of {@link #toString()}, which the page also sends
+     * back in the hidden field authenticationForm. So a new field of the form is in the map without a change here. The
+     * map also has the values that the template gets from methods: firstStep and pollInBrowserAvailable.
+     *
+     * @return the fields of the form. A whole number is a Long, not a Double.
+     */
+    public Map<String, Object> toMap()
+    {
+        Gson gson = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
+        Map<String, Object> map = gson.fromJson(gson.toJson(this), new TypeToken<Map<String, Object>>()
+        {
+        }.getType());
+        map.put("firstStep", isFirstStep());
+        map.put("pollInBrowserAvailable", isPollInBrowserAvailable());
+        return map;
     }
 
     /**

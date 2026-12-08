@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.Cookie;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.NewCookie;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.RuntimeDelegate;
 import java.net.URI;
@@ -31,6 +32,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -68,6 +70,8 @@ import org.keycloak.sessions.CommonClientSessionModel.ExecutionStatus;
 import org.keycloak.sessions.RootAuthenticationSessionModel;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+import org.mockito.invocation.Invocation;
 import org.privacyidea.AuthenticationStatus;
 import org.privacyidea.Challenge;
 import org.privacyidea.ChallengeStatus;
@@ -157,6 +161,52 @@ public class PrivacyIDEAAuthenticatorTest
         RuntimeDelegate.setInstance(null);
     }
 
+    // Problems that checkPage found in the pages of this test. JUnit makes a new instance for each test, and setup()
+    // does not reset these fields, so a table test with many rows keeps them for all rows.
+    private final List<String> pageErrors = new ArrayList<>();
+    private int pagesChecked = 0;
+
+    /**
+     * Rule: every page of the step has the form as AUTH_FORM, and AUTH_FORM_DATA has the same fields and values as that
+     * form when the page is made. A theme that renders the page with JavaScript, for example Keycloakify, reads only the
+     * map. The mocked createForm calls this method, so the rule is checked for each page of each test.
+     */
+    private Response checkPage(LoginFormsProvider page)
+    {
+        Object form = null;
+        Object data = null;
+        for (Invocation invocation : Mockito.mockingDetails(page).getInvocations())
+        {
+            if ("setAttribute".equals(invocation.getMethod().getName()))
+            {
+                if (AUTH_FORM.equals(invocation.getArgument(0)))
+                {
+                    form = invocation.getArgument(1);
+                }
+                else if (Const.AUTH_FORM_DATA.equals(invocation.getArgument(0)))
+                {
+                    data = invocation.getArgument(1);
+                }
+            }
+        }
+        pagesChecked++;
+        if (!(form instanceof AuthenticationForm))
+        {
+            pageErrors.add("A page without the form");
+        }
+        else if (!((AuthenticationForm) form).toMap().equals(data))
+        {
+            pageErrors.add("A page with data " + data + " for the form " + ((AuthenticationForm) form).toMap());
+        }
+        return null;
+    }
+
+    @After
+    public void everyPageHasTheDataOfItsForm()
+    {
+        assertEquals(List.of(), pageErrors);
+    }
+
     @Before
     public void setup()
     {
@@ -166,6 +216,8 @@ public class PrivacyIDEAAuthenticatorTest
         httpResponse = mock(HttpResponse.class);
         // setError and setAttribute return the provider, as in Keycloak
         kcForm = mock(LoginFormsProvider.class, Answers.RETURNS_SELF);
+        // Each page is checked at the moment it is made
+        when(kcForm.createForm(Const.FORM_FILE_NAME)).thenAnswer(i -> checkPage((LoginFormsProvider) i.getMock()));
         currentUser = null;
         when(context.getAuthenticationSession()).thenReturn(authenticationSession);
         KeycloakSession session = mock(KeycloakSession.class);
@@ -3533,6 +3585,23 @@ public class PrivacyIDEAAuthenticatorTest
     /**
      * @return the form that was last given to the Keycloak form provider
      */
+    @Test
+    public void thePageHasTheFormAsAMapForJavaScriptThemes()
+    {
+        mockRealm(Map.of(), true);
+        postForm(new MultivaluedHashMap<>());
+
+        authenticator.authenticate(context);
+
+        // checkPage compared the map with the form when the page was made
+        assertEquals(1, pagesChecked);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> data = ArgumentCaptor.forClass(Map.class);
+        verify(kcForm).setAttribute(eq(Const.AUTH_FORM_DATA), data.capture());
+        assertEquals(Boolean.TRUE, data.getValue().get("firstStep"));
+        assertEquals(shownForm().getMode().toString(), data.getValue().get("mode"));
+    }
+
     private AuthenticationForm shownForm()
     {
         ArgumentCaptor<AuthenticationForm> form = ArgumentCaptor.forClass(AuthenticationForm.class);
