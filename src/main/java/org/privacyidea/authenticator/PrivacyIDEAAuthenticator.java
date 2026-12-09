@@ -892,8 +892,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             {
                 // No answer, an error or a refused registration: no credential of the user was rejected, and the
                 // request must not go on to /validate/check
-                kcForm.setError(passkeyResponse != null && passkeyResponse.error != null ? passkeyResponse.error.message
-                                                                                        : MSG_AUTH_FAILED);
+                kcForm.setError(serverError(config, passkeyResponse != null && passkeyResponse.error != null
+                                                    ? passkeyResponse.error.message : null));
                 context.forceChallenge(createForm(kcForm, piForm));
                 return;
             }
@@ -924,7 +924,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             }
             // No answer, an error or no acceptance: no credential of the user was rejected, and the request must not go on
             // to /validate/check with the OTP field
-            kcForm.setError(piResponse != null && piResponse.error != null ? piResponse.error.message : MSG_AUTH_FAILED);
+            kcForm.setError(serverError(config, piResponse != null && piResponse.error != null ? piResponse.error.message : null));
             context.forceChallenge(createForm(kcForm, piForm));
             return;
         }
@@ -1204,7 +1204,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // answer, so the page must not send itself again.
                 stopAutomaticSubmit(piForm);
                 showSecondStep(piForm);
-                kcForm.setError(response.error.message);
+                kcForm.setError(serverError(config, response.error.message));
                 addPasskeyMediation(context, pair, piForm);
                 context.forceChallenge(createForm(kcForm, piForm));
                 return;
@@ -1214,7 +1214,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 // privacyIDEA refused the check of the accepted push. That push is finished, so no page offers or polls it
                 // again: the poll says accept or pending, and each check is refused and counts.
                 forgetFinishedPush(authenticationSession, piForm);
-                kcForm.setError(StringUtil.isNotBlank(response.message) ? response.message : MSG_AUTH_FAILED);
+                kcForm.setError(serverError(config, response.message));
                 context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
                 return;
             }
@@ -1298,13 +1298,13 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             // Check failed auth vs real error
             else if (response.error != null)
             {
-                piForm.setErrorMessage(response.error.message);
-                kcForm.setError(response.error.message);
+                util.setServerMessage(piForm, config, response.error.message);
+                kcForm.setError(serverError(config, response.error.message));
                 context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
             }
             else if (response.authentication.equals(AuthenticationStatus.REJECT))
             {
-                kcForm.setError(response.message);
+                kcForm.setError(serverError(config, response.message));
                 context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
             }
             else
@@ -1312,6 +1312,20 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                 context.challenge(createForm(kcForm, piForm));
             }
         }
+    }
+
+    /**
+     * The error for Keycloak's message box after a refusal or an error answer of privacyIDEA: the text of privacyIDEA, or
+     * the provider's own text if privacyIDEA sent none or "Hide Server Error Messages" hides it.
+     *
+     * @param config  the configuration of the provider
+     * @param message the text of privacyIDEA, or null
+     * @return the text or the message key for kcForm.setError
+     */
+    private String serverError(Configuration config, String message)
+    {
+        String visible = util.visibleServerMessage(config, message);
+        return StringUtil.isNotBlank(visible) ? visible : MSG_AUTH_FAILED;
     }
 
     /**
@@ -1803,6 +1817,13 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
      */
     private Response createForm(LoginFormsProvider kcForm, AuthenticationForm piForm)
     {
+        // privacyIDEA refused or answered with an error, and "Hide Server Error Messages" keeps its text out of the form. Some
+        // pages set no error of their own, for example after a refusal of Send Password. So the page shows the provider's
+        // text, and the user sees that the check failed. A page that set its own error after the refusal set this text too.
+        if (piForm.isServerMessageHidden())
+        {
+            kcForm.setError(MSG_AUTH_FAILED);
+        }
         kcForm.setAttribute(AUTH_FORM, piForm);
         kcForm.setAttribute(AUTH_FORM_DATA, piForm.toMap());
         return kcForm.createForm(FORM_FILE_NAME);

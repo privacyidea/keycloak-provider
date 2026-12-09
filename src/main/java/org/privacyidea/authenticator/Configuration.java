@@ -40,6 +40,7 @@ import static org.privacyidea.authenticator.Const.CONFIG_DISABLE_ID_TOKEN_HINT_V
 import static org.privacyidea.authenticator.Const.CONFIG_ENABLE_OPENID_SEARCH_BY_ATTRIBUTE;
 import static org.privacyidea.authenticator.Const.CONFIG_ENTRAID_AUDIENCE;
 import static org.privacyidea.authenticator.Const.CONFIG_ENTRAID_USER_AGENT;
+import static org.privacyidea.authenticator.Const.CONFIG_HIDE_SERVER_MESSAGES;
 import static org.privacyidea.authenticator.Const.CONFIG_EXCLUDED_GROUPS;
 import static org.privacyidea.authenticator.Const.CONFIG_FORWARDED_HEADERS;
 import static org.privacyidea.authenticator.Const.CONFIG_FORWARD_CLIENT_IP;
@@ -101,6 +102,7 @@ public class Configuration
     private final boolean passkeyOnly;
     private final boolean passkeyMediation;
     private final boolean entraIdUserAgent;
+    private final boolean hideServerMessages;
     private final boolean disableIdTokenHintVerification;
     private final String entraIdAudience;
     private final boolean rememberDevice;
@@ -137,6 +139,7 @@ public class Configuration
         this.searchUserAttribute = configMap.get(CONFIG_OPENID_SEARCH_ATTRIBUTE) == null ? "" : configMap.get(CONFIG_OPENID_SEARCH_ATTRIBUTE);
         this.enableOpenIdSearchByAttribute = configMap.get(CONFIG_ENABLE_OPENID_SEARCH_BY_ATTRIBUTE) != null && configMap.get(CONFIG_ENABLE_OPENID_SEARCH_BY_ATTRIBUTE).equals(TRUE);
         this.entraIdUserAgent = configMap.get(CONFIG_ENTRAID_USER_AGENT) != null && configMap.get(CONFIG_ENTRAID_USER_AGENT).equals(TRUE);
+        this.hideServerMessages = TRUE.equals(configMap.get(CONFIG_HIDE_SERVER_MESSAGES));
         this.disableIdTokenHintVerification =
                 configMap.get(CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION) != null && configMap.get(CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION).equals(TRUE);
         this.entraIdAudience = configMap.get(CONFIG_ENTRAID_AUDIENCE) == null ? "" : configMap.get(CONFIG_ENTRAID_AUDIENCE);
@@ -461,6 +464,15 @@ public class Configuration
     public boolean isEntraIdUserAgentEnabled()
     {
         return entraIdUserAgent;
+    }
+
+    /**
+     * @return whether the page shows the provider's own text instead of the text of a refusal or an error answer of
+     * privacyIDEA
+     */
+    public boolean isHideServerMessages()
+    {
+        return hideServerMessages;
     }
 
     public boolean isIdTokenHintVerificationDisabled()
