@@ -1,4 +1,22 @@
 <#import "template.ftl" as layout>
+<#-- Keycloak 26.3 and earlier make the language links of this page from the path of the request. On the first page of a
+     login, that path is the endpoint of the login protocol, for example /protocol/openid-connect/auth, and a link there
+     ends in an error. The links of Keycloak's own login page use the path of url.loginUrl, so this page does the same.
+     Keycloak 26.5 and later already use that path, and nothing changes there. -->
+<#if (realm.internationalizationEnabled)!false && (locale.supported)?? && (url.loginUrl)??>
+    <#-- url.loginUrl has the parameters of the login, and the links of Keycloak have them too -->
+    <#assign piLoginPath = url.loginUrl?keep_before("?")>
+    <#assign piLanguages = []>
+    <#list locale.supported as l>
+        <#if l.url?starts_with(piLoginPath + "?")>
+            <#assign piLanguages = piLanguages + [l]>
+        <#else>
+            <#assign piLanguages = piLanguages + [l + {"url": piLoginPath + "?" + l.url?keep_after("?")}]>
+        </#if>
+    </#list>
+    <#-- The layout reads the global variable before the data of Keycloak -->
+    <#global locale = locale + {"supported": piLanguages}>
+</#if>
 <!-- BASE JS SCRIPT: Create the formResult object (AuthenticationFormResult.java) -->
 <script>
     //let data = "${authenticationForm}";

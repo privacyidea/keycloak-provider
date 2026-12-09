@@ -379,8 +379,104 @@ public class TemplateRenderTest
         }
     }
 
-    @SuppressWarnings("deprecation")
+    /**
+     * Keycloak 26.3 and earlier make the language links from the path of the request. On the first page of a login, that
+     * is the endpoint of the login protocol, and a link there ends in an error (issue #221). The page uses the path of
+     * Keycloak's own login page. A link that already has this path stays as it is.
+     */
+    @Test
+    public void languageLinksUseThePathOfTheLoginPage()
+    {
+        String login = "/realms/test/login-actions/authenticate";
+        String query = "?client_id=c&tab_id=t&execution=e&kc_locale=";
+        String[][] rows = {
+                // name, path of the link from Keycloak, path of the link on the page
+                {"first page, OIDC", "/realms/test/protocol/openid-connect/auth", login},
+                {"first page, SAML", "/realms/test/protocol/saml", login},
+                {"page after a POST", login, login},
+        };
+        for (String[] row : rows)
+        {
+            Map<String, Object> data = new HashMap<>();
+            data.put("realm", Map.of("name", "test", "displayName", "", "internationalizationEnabled", true));
+            // As Keycloak 26.2 makes it: with the parameters of the login
+            data.put("url", Map.of("resourcesPath", "/resources", "loginAction", "/login-action", "loginUrl",
+                                   login + "?client_id=c&tab_id=t"));
+            data.put("locale", new TestLocaleBean("de", List.of(new TestLocale("en", "English", row[1] + query + "en"),
+                                                                new TestLocale("de", "Deutsch", row[1] + query + "de"))));
+            String page = render(new AuthenticationForm(new Configuration(Map.of())), null, data).replace("&amp;", "&");
+            assertTrue(row[0] + ": " + page, page.contains("LANGUAGE:de=" + row[2] + query + "de|selected|ltr;"));
+            assertTrue(row[0] + ": " + page, page.contains("LANGUAGE:en=" + row[2] + query + "en||ltr;"));
+        }
+        // Without languages, Keycloak sets no locale, and the page has no language links
+        String page = render(new AuthenticationForm(new Configuration(Map.of())), null);
+        assertFalse(page, page.contains("LANGUAGE:"));
+    }
+
+    // The members of Keycloak's LocaleBean that the layout of keycloak.v2 reads
+    public static class TestLocaleBean
+    {
+        private final String current;
+        private final List<TestLocale> supported;
+
+        TestLocaleBean(String current, List<TestLocale> supported)
+        {
+            this.current = current;
+            this.supported = supported;
+        }
+
+        public String getCurrentLanguageTag()
+        {
+            return current;
+        }
+
+        public boolean isRtl()
+        {
+            return false;
+        }
+
+        public List<TestLocale> getSupported()
+        {
+            return supported;
+        }
+    }
+
+    public static class TestLocale
+    {
+        private final String languageTag;
+        private final String label;
+        private final String url;
+
+        TestLocale(String languageTag, String label, String url)
+        {
+            this.languageTag = languageTag;
+            this.label = label;
+            this.url = url;
+        }
+
+        public String getLanguageTag()
+        {
+            return languageTag;
+        }
+
+        public String getLabel()
+        {
+            return label;
+        }
+
+        public String getUrl()
+        {
+            return url;
+        }
+    }
+
     private static String render(AuthenticationForm form, Message keycloakMessage)
+    {
+        return render(form, keycloakMessage, Map.of());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String render(AuthenticationForm form, Message keycloakMessage, Map<String, Object> extraData)
     {
         try
         {
@@ -388,7 +484,13 @@ public class TemplateRenderTest
             freemarker.template.Configuration cfg = new freemarker.template.Configuration();
             cfg.setOutputFormat(HTMLOutputFormat.INSTANCE);
             StringTemplateLoader layout = new StringTemplateLoader();
-            layout.putTemplate("template.ftl", "<#macro registrationLayout><#nested \"form\"></#macro>");
+            // The language links as the layout of keycloak.v2 reads them
+            layout.putTemplate("template.ftl", "<#macro registrationLayout>"
+                                               + "<#if (realm.internationalizationEnabled)!false>"
+                                               + "<#list locale.supported?sort_by(\"label\") as l>LANGUAGE:${l.languageTag}=${l.url}"
+                                               + "|${(l.languageTag == locale.currentLanguageTag)?then('selected','')}"
+                                               + "|${(locale.rtl)?then('rtl','ltr')};</#list></#if>"
+                                               + "<#nested \"form\"></#macro>");
             // The stub comes first, so that a local template.ftl next to privacyIDEA.ftl does not replace it
             cfg.setTemplateLoader(new MultiTemplateLoader(new TemplateLoader[]{
                     layout, new ClassTemplateLoader(TemplateRenderTest.class, "/theme-resources/templates")}));
@@ -403,6 +505,7 @@ public class TemplateRenderTest
             {
                 data.put("message", keycloakMessage);
             }
+            data.putAll(extraData);
             StringWriter out = new StringWriter();
             template.process(data, out);
             return out.toString();
