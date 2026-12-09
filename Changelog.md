@@ -2,6 +2,14 @@
 
 ### Unreleased
 
+* Feature: The setting "Hide Server Error Messages" makes the login page show "Authentication failed." in the
+    language of the page instead of the message of privacyIDEA, for example "wrong otp pin", after a refused credential
+    or an error answer (#261). Off by default. With "Enable Logging", the Keycloak log keeps the message of privacyIDEA.
+* Fix: Keycloak translates all texts of the provider. Before, "Authentication failed.", "Invalid Credentials!",
+    "Username is required!", "User not found!", the push failure text and the labels "Username" and "Password" were
+    always English. The provider's own username form now uses Keycloak's texts "Invalid username or password." and
+    "Please specify username.". "Cancel Enrollment" has translations in all languages.
+* Fix: The French texts show their apostrophes. Keycloak drops a single apostrophe, so the files now have two.
 * Feature: The login page also works without JavaScript, and when its script cannot run, for example in an old browser
     that an app embeds. Without the script, the user can log in with the password and a one-time password, confirm a
     push with the button "I confirmed on my device", change between one-time password and push, use "Remember this

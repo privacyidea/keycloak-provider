@@ -366,6 +366,18 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
                           "browser and never carry it.");
         configProperties.add(apiKey);
 
+        ProviderConfigProperty hideServerMessages = new ProviderConfigProperty();
+        hideServerMessages.setType(ProviderConfigProperty.BOOLEAN_TYPE);
+        hideServerMessages.setDefaultValue(false);
+        hideServerMessages.setName(Const.CONFIG_HIDE_SERVER_MESSAGES);
+        hideServerMessages.setLabel("Hide Server Error Messages");
+        hideServerMessages.setHelpText("If enabled, the login page shows the text 'Authentication failed.' in the language of " +
+                                       "the page when privacyIDEA refuses a credential or answers with an error. The page then " +
+                                       "shows no message of privacyIDEA, for example 'wrong otp pin'. With 'Enable Logging', " +
+                                       "the Keycloak log keeps the message of privacyIDEA. The prompts of privacyIDEA, for " +
+                                       "example for an OTP, stay on the page.");
+        configProperties.add(hideServerMessages);
+
         ProviderConfigProperty debugLog = new ProviderConfigProperty();
         debugLog.setType(ProviderConfigProperty.BOOLEAN_TYPE);
         debugLog.setName(Const.CONFIG_ENABLE_LOG);

@@ -396,6 +396,27 @@ public class Util
     }
 
     /**
+     * The text of a refusal or an error answer of privacyIDEA, for the page. With "Hide Server Error Messages", the page
+     * shows no text of privacyIDEA: then this returns null, and the log keeps the text.
+     *
+     * @param config  the configuration of the provider
+     * @param message the text of privacyIDEA, or null
+     * @return the text for the page, or null
+     */
+    String visibleServerMessage(Configuration config, String message)
+    {
+        if (config.isHideServerMessages())
+        {
+            if (StringUtil.isNotBlank(message))
+            {
+                logger.log("The login page does not show this message of privacyIDEA: " + message);
+            }
+            return null;
+        }
+        return message;
+    }
+
+    /**
      * Evaluate the response from privacyIDEA and set the form values accordingly. If there is a response, a new AuthenticationForm is created
      * and returned. Some values of the old form can be retained if they are not set to new values by the last response.
      * If there is no response, the old form is returned.
@@ -420,7 +441,7 @@ public class Util
             authForm.setRememberDeviceChecked(rememberDeviceChecked);
             if (response.error != null)
             {
-                authForm.setErrorMessage(response.error.message);
+                authForm.setErrorMessage(visibleServerMessage(config, response.error.message));
             }
 
             // New challenges
@@ -438,7 +459,8 @@ public class Util
                 // If the response is not successful, set the error message and restore the previous response to the authform
                 authForm = showEarlierChallenges(authForm, context, config);
                 // An error answer has its text in the error, a refusal in the message
-                authForm.setErrorMessage(response.error != null ? response.error.message : response.message);
+                authForm.setErrorMessage(visibleServerMessage(config, response.error != null ? response.error.message
+                                                                                             : response.message));
             }
         }
         return authForm;

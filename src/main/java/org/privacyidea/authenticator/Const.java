@@ -90,16 +90,18 @@ final class Const
                                                              "login.microsoftonline.us",
                                                              "login.partner.microsoftonline.cn");
 
-    // Error Messages
-    static final String MSG_INVALID_CREDENTIALS = "Invalid Credentials!";
-    static final String MSG_USERNAME_REQUIRED = "Username is required!";
-    static final String MSG_USER_NOT_FOUND = "User not found!";
+    // Message keys of the texts for the page. Keycloak looks them up in the messages of the theme, which also has the
+    // messages of this provider (theme-resources/messages). The keys without the prefix "privacyidea." are Keycloak's own.
+    // The values in lower case are no keys: privacyIDEA.ftl shows a text for each of them.
+    static final String MSG_INVALID_CREDENTIALS = "invalidUserMessage";
+    static final String MSG_USERNAME_REQUIRED = "missingUsernameMessage";
+    static final String MSG_USER_NOT_FOUND = "privacyidea.userNotFound";
     static final String MSG_PASSKEY_AUTH_FAILED = "passkey_authentication_failed";
     static final String MSG_PUSH_NOT_VERIFIED = "push_auth_not_verified";
     // With Poll in Browser, a post without a credential found the push not answered yet. The page tells the user so.
     static final String MSG_PUSH_PENDING = "push_pending";
-    static final String MSG_AUTH_FAILED = "Authentication failed.";
-    static final String MSG_PUSH_FAILED = "Push authentication failed. Please use a different token or restart the login.";
+    static final String MSG_AUTH_FAILED = "privacyidea.authenticationFailed";
+    static final String MSG_PUSH_FAILED = "privacyidea.pushFailed";
 
     // Changing the config value names will reset the current config
     static final String CONFIG_PUSH_INTERVAL = "pipushtokeninterval";
@@ -134,5 +136,6 @@ final class Const
     static final String CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION = "piDisableIdTokenHintVerification";
     static final String CONFIG_ENTRAID_AUDIENCE = "piEntraIdAudience";
     static final String CONFIG_REMEMBER_DEVICE = "piRememberDevice";
+    static final String CONFIG_HIDE_SERVER_MESSAGES = "piHideServerMessages";
     static final String CONFIG_API_KEY = "piApiKey";
 }

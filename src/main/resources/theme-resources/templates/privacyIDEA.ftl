@@ -111,7 +111,7 @@
                     && !(authenticationForm.passkeyRegistration?has_content)>
                         <div class="${properties.kcContentWrapperClass!}">
                             <div class="${properties.kcLabelWrapperClass!}">
-                                <label for="username"><span class="${properties.kcLabelClass!}">Username</span></label>
+                                <label for="username"><span class="${properties.kcLabelClass!}">${msg("username")}</span></label>
                             </div>
                             <div class="${properties.kcInputWrapperClass!}">
                                 <input id="username" name="username" type="text" class="${properties.kcInputClass!}"
@@ -125,7 +125,7 @@
                     && !(authenticationForm.passkeyRegistration?has_content)>
                         <div class="${properties.kcContentWrapperClass!}">
                             <div class="${properties.kcLabelWrapperClass!}">
-                                <label for="password"><span class="${properties.kcLabelClass!}">Password</span></label>
+                                <label for="password"><span class="${properties.kcLabelClass!}">${msg("password")}</span></label>
                             </div>
                             <div class="${properties.kcInputWrapperClass!}">
                                 <input id="password" name="password" type="password" class="${properties.kcInputClass!}"
