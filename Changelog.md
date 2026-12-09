@@ -9,6 +9,10 @@
     and passkeys, until the script shows them. The buttons for WebAuthn and passkeys also stay hidden in a browser
     without the WebAuthn API. In a browser without `requestSubmit`, the script sends the form with `submit()`. The
     button "Cancel Enrollment" is now below the Sign In button. See "Client JavaScript requirements" in the README.
+* Fix: With Keycloak 26.3 and earlier, the language menu works when the provider's page is the first page of a login
+    (#221). Before, its links went to the endpoint of the login protocol, for example `/protocol/openid-connect/auth`,
+    and ended in an error such as "Missing parameter: response_type". Keycloak 26.5 and later already make the right
+    links.
 * Feature: "Remember this device" lets a user skip the second factor on later logins from the same browser. Enabled
     via the "Remember Device" setting together with the "API Key" of an API client in privacyIDEA, and needs
     privacyIDEA 3.14 or later with a `remember_device` policy, and HTTPS. Only offered when the password of the same
