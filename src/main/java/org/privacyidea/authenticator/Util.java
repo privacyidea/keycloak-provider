@@ -417,8 +417,9 @@ public class Util
     }
 
     /**
-     * Puts the text of a refusal or an error answer of privacyIDEA into the form, if the page may show it. If "Hide Server
-     * Error Messages" keeps it out, the form notes that, so that the page shows the provider's text instead.
+     * Puts the text of a refusal or an error answer of privacyIDEA into the form, if the page may show it. With "Hide Server
+     * Error Messages", the form notes the failure, so that the page shows the provider's text instead. This also applies to
+     * a failure without a text of privacyIDEA: the setting promises the provider's text after each failure.
      *
      * @param authForm the form of the page
      * @param config   the configuration of the provider
@@ -428,7 +429,7 @@ public class Util
     {
         String visible = visibleServerMessage(config, message);
         authForm.setErrorMessage(visible);
-        authForm.setServerMessageHidden(visible == null && StringUtil.isNotBlank(message));
+        authForm.setServerMessageHidden(config.isHideServerMessages());
     }
 
     /**

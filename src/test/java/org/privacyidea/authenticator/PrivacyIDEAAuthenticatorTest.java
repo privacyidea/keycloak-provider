@@ -3424,14 +3424,15 @@ public class PrivacyIDEAAuthenticatorTest
      */
     /**
      * Rule: with "Hide Server Error Messages", no text of a refusal or an error answer of privacyIDEA reaches the page, in
-     * Keycloak's message box or in the form. The page shows the provider's text instead. Without the setting, the page shows
-     * the same texts as before.
+     * Keycloak's message box or in the form. The page shows the provider's text instead, also if privacyIDEA sent no text.
+     * Without the setting, the page shows the same texts as before.
      */
     @Test
     public void hideServerErrorMessagesShowsTheProvidersText()
     {
-        // request, Keycloak's message box without the setting (null: none), error of the form without the setting.
-        // privacyIDEA's text is always "wrong otp pin".
+        // request, Keycloak's message box without the setting (null: none), error of the form without the setting. Without
+        // the setting, privacyIDEA's text is "wrong otp pin". With the setting, each row also runs with no text and an empty
+        // text of privacyIDEA.
         String text = "wrong otp pin";
         Object[][] table = {
                 {"Send Password refused before the second step", null, text},
@@ -3445,133 +3446,142 @@ public class PrivacyIDEAAuthenticatorTest
                 {"passkey registration with an error answer", text, null},
                 {"cancel enrollment with an error answer", text, null},
         };
+        List<Object[]> runs = new ArrayList<>();
         for (Object[] row : table)
         {
-            for (boolean hide : new boolean[]{false, true})
+            runs.add(new Object[]{row, false, text});
+            for (String piText : new String[]{text, null, ""})
             {
-                setup();
-                String request = (String) row[0];
-                String message = request + (hide ? ", hidden" : ", shown");
-                Map<String, String> config = new HashMap<>();
-                if (hide)
-                {
-                    config.put(Const.CONFIG_HIDE_SERVER_MESSAGES, "true");
-                }
-                if (request.startsWith("Send Password"))
-                {
-                    config.put(Const.CONFIG_SEND_PASSWORD, "true");
-                }
-                if (request.startsWith("Trigger Challenge"))
-                {
-                    config.put(Const.CONFIG_TRIGGER_CHALLENGE, "true");
-                }
-                PrivacyIDEA privacyIDEA = mockRealm(config, true);
-                currentUser = request.endsWith("provider's form") ? null : rdUser;
-                Map<String, String> notes = new HashMap<>();
-                when(authenticationSession.getAuthNote(anyString())).thenAnswer(i -> notes.get(i.<String>getArgument(0)));
-                doAnswer(i -> notes.put(i.getArgument(0), i.getArgument(1))).when(authenticationSession)
-                                                                            .setAuthNote(anyString(), any());
-                doAnswer(i -> notes.remove(i.<String>getArgument(0))).when(authenticationSession).removeAuthNote(anyString());
-                PIResponse refusal = answer("reject");
-                refusal.message = text;
-                PIResponse error = new PIResponse();
-                error.error = new PIError(904, text);
-                AuthenticationFormResult piFormResult = new AuthenticationFormResult();
-                boolean firstRun = request.endsWith("before the second step");
-                switch (request)
-                {
-                    case "Send Password refused before the second step", "Send Password refused after the provider's form",
-                         "Trigger Challenge with an error answer before the second step",
-                         "Trigger Challenge with an error answer after the provider's form" ->
-                    {
-                        // The password of the Keycloak password form, or of the provider's own form
-                        when(privacyIDEA.validateCheck(eq("rd-user"), eq("secret"), any(), anyMap(), anyMap())).thenReturn(refusal);
-                        when(privacyIDEA.triggerChallenges(eq("rd-user"), anyMap(), anyMap())).thenReturn(error);
-                        if (firstRun)
-                        {
-                            MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
-                            formData.add(PASSWORD, "secret");
-                            postForm(formData);
-                            fromKeycloakPasswordForm();
-                        }
-                        else
-                        {
-                            firstStepPost(Mode.USERNAMEPASSWORD, "rd-user");
-                        }
-                    }
-                    case "OTP refused", "OTP refused after a challenge", "OTP with an error answer" ->
-                    {
-                        if (request.endsWith("after a challenge"))
-                        {
-                            notes.put(Const.NOTE_OTP_TRANSACTION_ID, "tx-otp");
-                            notes.put(Const.NOTE_PREVIOUS_RESPONSE, triggerAnswer(false, "tx-otp").toJSON());
-                        }
-                        when(privacyIDEA.validateCheck(eq("rd-user"), eq("000000"), any(), anyMap(), anyMap()))
-                                .thenReturn(request.endsWith("error answer") ? error : refusal);
-                        otpPost(piFormResult, "000000");
-                    }
-                    case "push refused after the poll" ->
-                    {
-                        notes.put(Const.NOTE_PUSH_TRANSACTION_ID, "tx-push");
-                        when(privacyIDEA.pollTransaction("tx-push")).thenReturn(ChallengeStatus.accept);
-                        when(privacyIDEA.validateCheck(eq("rd-user"), eq(""), any(), anyMap(), anyMap())).thenReturn(refusal);
-                        AuthenticationForm pushPage = new AuthenticationForm(new Configuration(Map.of()));
-                        pushPage.setMode(Mode.PUSH);
-                        MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
-                        formData.add(AUTH_FORM_RESULT, piFormResult.toString());
-                        formData.add(AUTH_FORM, pushPage.toString());
-                        postForm(formData);
-                    }
-                    default ->
-                    {
-                        notes.put(Const.NOTE_ENROLLMENT_TRANSACTION_ID, "tx-enroll");
-                        when(privacyIDEA.validateCheckCompletePasskeyRegistration(any(), any(), anyString(), anyString(), any(),
-                                                                                  anyMap())).thenReturn(error);
-                        when(privacyIDEA.validateCheckCancelEnrollment(any(), anyMap())).thenReturn(error);
-                        if (request.startsWith("passkey"))
-                        {
-                            piFormResult.passkeyRegistrationResponse = "{\"id\":\"cred\"}";
-                            piFormResult.origin = "https://kc.example";
-                        }
-                        else
-                        {
-                            piFormResult.enrollmentViaMultichallengeCancelled = true;
-                        }
-                        otpPost(piFormResult, null);
-                    }
-                }
-
-                if (firstRun)
-                {
-                    authenticator.authenticate(context);
-                }
-                else
-                {
-                    authenticator.action(context);
-                }
-
-                // Each setError replaces the error before, so the page shows the last one
-                String box = null;
-                for (Invocation invocation : Mockito.mockingDetails(kcForm).getInvocations())
-                {
-                    if ("setError".equals(invocation.getMethod().getName()))
-                    {
-                        box = invocation.getArgument(0);
-                    }
-                }
-                assertEquals(message, hide ? Const.MSG_AUTH_FAILED : row[1], box);
-                AuthenticationForm shown = shownForm();
-                assertEquals(message, hide ? null : row[2], shown.getErrorMessage());
-                if (hide)
-                {
-                    verify(kcForm, never().description(message)).setError(eq(text));
-                    assertFalse(message, shown.toString().contains(text));
-                    assertFalse(message, shown.toMap().toString().contains(text));
-                }
-                // The note for this request is not part of the page
-                assertFalse(message, shown.toString().contains("serverMessageHidden"));
-                assertFalse(message, shown.toMap().containsKey("serverMessageHidden"));
+                runs.add(new Object[]{row, true, piText});
             }
+        }
+        for (Object[] run : runs)
+        {
+            Object[] row = (Object[]) run[0];
+            boolean hide = (boolean) run[1];
+            String piText = (String) run[2];
+            setup();
+            String request = (String) row[0];
+            String message = request + (hide ? ", hidden" : ", shown") + (text.equals(piText) ? "" : ", text " + piText);
+            Map<String, String> config = new HashMap<>();
+            if (hide)
+            {
+                config.put(Const.CONFIG_HIDE_SERVER_MESSAGES, "true");
+            }
+            if (request.startsWith("Send Password"))
+            {
+                config.put(Const.CONFIG_SEND_PASSWORD, "true");
+            }
+            if (request.startsWith("Trigger Challenge"))
+            {
+                config.put(Const.CONFIG_TRIGGER_CHALLENGE, "true");
+            }
+            PrivacyIDEA privacyIDEA = mockRealm(config, true);
+            currentUser = request.endsWith("provider's form") ? null : rdUser;
+            Map<String, String> notes = new HashMap<>();
+            when(authenticationSession.getAuthNote(anyString())).thenAnswer(i -> notes.get(i.<String>getArgument(0)));
+            doAnswer(i -> notes.put(i.getArgument(0), i.getArgument(1))).when(authenticationSession)
+                                                                        .setAuthNote(anyString(), any());
+            doAnswer(i -> notes.remove(i.<String>getArgument(0))).when(authenticationSession).removeAuthNote(anyString());
+            PIResponse refusal = answer("reject");
+            refusal.message = piText;
+            PIResponse error = new PIResponse();
+            error.error = new PIError(904, piText);
+            AuthenticationFormResult piFormResult = new AuthenticationFormResult();
+            boolean firstRun = request.endsWith("before the second step");
+            switch (request)
+            {
+                case "Send Password refused before the second step", "Send Password refused after the provider's form",
+                     "Trigger Challenge with an error answer before the second step",
+                     "Trigger Challenge with an error answer after the provider's form" ->
+                {
+                    // The password of the Keycloak password form, or of the provider's own form
+                    when(privacyIDEA.validateCheck(eq("rd-user"), eq("secret"), any(), anyMap(), anyMap())).thenReturn(refusal);
+                    when(privacyIDEA.triggerChallenges(eq("rd-user"), anyMap(), anyMap())).thenReturn(error);
+                    if (firstRun)
+                    {
+                        MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
+                        formData.add(PASSWORD, "secret");
+                        postForm(formData);
+                        fromKeycloakPasswordForm();
+                    }
+                    else
+                    {
+                        firstStepPost(Mode.USERNAMEPASSWORD, "rd-user");
+                    }
+                }
+                case "OTP refused", "OTP refused after a challenge", "OTP with an error answer" ->
+                {
+                    if (request.endsWith("after a challenge"))
+                    {
+                        notes.put(Const.NOTE_OTP_TRANSACTION_ID, "tx-otp");
+                        notes.put(Const.NOTE_PREVIOUS_RESPONSE, triggerAnswer(false, "tx-otp").toJSON());
+                    }
+                    when(privacyIDEA.validateCheck(eq("rd-user"), eq("000000"), any(), anyMap(), anyMap()))
+                            .thenReturn(request.endsWith("error answer") ? error : refusal);
+                    otpPost(piFormResult, "000000");
+                }
+                case "push refused after the poll" ->
+                {
+                    notes.put(Const.NOTE_PUSH_TRANSACTION_ID, "tx-push");
+                    when(privacyIDEA.pollTransaction("tx-push")).thenReturn(ChallengeStatus.accept);
+                    when(privacyIDEA.validateCheck(eq("rd-user"), eq(""), any(), anyMap(), anyMap())).thenReturn(refusal);
+                    AuthenticationForm pushPage = new AuthenticationForm(new Configuration(Map.of()));
+                    pushPage.setMode(Mode.PUSH);
+                    MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
+                    formData.add(AUTH_FORM_RESULT, piFormResult.toString());
+                    formData.add(AUTH_FORM, pushPage.toString());
+                    postForm(formData);
+                }
+                default ->
+                {
+                    notes.put(Const.NOTE_ENROLLMENT_TRANSACTION_ID, "tx-enroll");
+                    when(privacyIDEA.validateCheckCompletePasskeyRegistration(any(), any(), anyString(), anyString(), any(),
+                                                                              anyMap())).thenReturn(error);
+                    when(privacyIDEA.validateCheckCancelEnrollment(any(), anyMap())).thenReturn(error);
+                    if (request.startsWith("passkey"))
+                    {
+                        piFormResult.passkeyRegistrationResponse = "{\"id\":\"cred\"}";
+                        piFormResult.origin = "https://kc.example";
+                    }
+                    else
+                    {
+                        piFormResult.enrollmentViaMultichallengeCancelled = true;
+                    }
+                    otpPost(piFormResult, null);
+                }
+            }
+
+            if (firstRun)
+            {
+                authenticator.authenticate(context);
+            }
+            else
+            {
+                authenticator.action(context);
+            }
+
+            // Each setError replaces the error before, so the page shows the last one
+            String box = null;
+            for (Invocation invocation : Mockito.mockingDetails(kcForm).getInvocations())
+            {
+                if ("setError".equals(invocation.getMethod().getName()))
+                {
+                    box = invocation.getArgument(0);
+                }
+            }
+            assertEquals(message, hide ? Const.MSG_AUTH_FAILED : row[1], box);
+            AuthenticationForm shown = shownForm();
+            assertEquals(message, hide ? null : row[2], shown.getErrorMessage());
+            if (hide)
+            {
+                verify(kcForm, never().description(message)).setError(eq(text));
+                assertFalse(message, shown.toString().contains(text));
+                assertFalse(message, shown.toMap().toString().contains(text));
+            }
+            // The note for this request is not part of the page
+            assertFalse(message, shown.toString().contains("serverMessageHidden"));
+            assertFalse(message, shown.toMap().containsKey("serverMessageHidden"));
         }
     }
 
