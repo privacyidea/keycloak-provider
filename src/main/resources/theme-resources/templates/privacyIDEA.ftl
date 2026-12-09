@@ -56,8 +56,9 @@
         <#assign otpButtonShown = authenticationForm.otpAvailable && !otpInputShown>
         <#assign pushButtonShown = authenticationForm.pushAvailable && authenticationForm.mode != "push">
         <#-- The form sends the result of the script with every submit, also after a click of a submit button. Without the
-             script, the field stays empty, and the server reads it as a result without data. -->
-        <form id="kc-otp-login-form" onsubmit="if (typeof setFormResult === 'function') { setFormResult(); }"
+             script, the field stays empty, and the server reads it as a result without data. With the script, the page
+             sends the form only once. -->
+        <form id="kc-otp-login-form" onsubmit="return typeof onFormSubmit !== 'function' || onFormSubmit();"
               class="${properties.kcFormClass!}"
               action="${url.loginAction}" method="post">
             <div class="${properties.kcFormGroupClass!}">

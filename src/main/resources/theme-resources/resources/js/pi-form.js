@@ -191,7 +191,9 @@ function setPushReload(intervalSeconds) {
 function setAutoSubmit(inputLength) {
     let otpField = document.querySelector("#otp")
     if (otpField) {
-        otpField.addEventListener("keyup", function () {
+        // "input" fires when the value changes, also after a paste with the mouse. A key that only goes up, for example
+        // Enter or Ctrl, does not fire it.
+        otpField.addEventListener("input", function () {
             // catch parse int error?
             if (otpField.value.length === parseInt(inputLength)) {
                 submitForm();
@@ -207,7 +209,28 @@ function changeMode(newMode) {
     submitForm();
 }
 
-// Puts the result of the script into the form. The form calls it on each submit, also after a click of a submit button.
+// The page sends the form only once. A second send, for example Enter after the automatic submit of the OTP, a double
+// click, or the push reload after a click, makes Keycloak answer "Action expired" or checks the same OTP again.
+let formSent = false;
+
+// The form calls it on each submit, also after a click of a submit button. It puts the result of the script into the
+// form. It returns false, and so stops the send, if the page already sent the form.
+function onFormSubmit() {
+    if (formSent) {
+        return false;
+    }
+    formSent = true;
+    setFormResult();
+    return true;
+}
+
+// A page that the browser shows again from its cache, for example after the back button, can send the form again.
+window.addEventListener("pageshow", function (event) {
+    if (event.persisted) {
+        formSent = false;
+    }
+});
+
 function setFormResult() {
     if (!window.location.origin) {
         window.location.origin = window.location.protocol + "//" + window.location.hostname + (window.location.port ? ':'
@@ -218,12 +241,12 @@ function setFormResult() {
 }
 
 function submitForm() {
-    setFormResult();
     const form = document.forms["kc-otp-login-form"];
-    // EdgeHTML and Internet Explorer have no requestSubmit. submit() sends the form without the submit event.
+    // requestSubmit() fires the submit event, so the form calls onFormSubmit(). EdgeHTML and Internet Explorer have no
+    // requestSubmit, and submit() sends the form without the submit event.
     if (typeof form.requestSubmit === "function") {
         form.requestSubmit();
-    } else {
+    } else if (onFormSubmit()) {
         form.submit();
     }
 }
