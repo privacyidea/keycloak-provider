@@ -70,6 +70,9 @@ public class AuthenticationForm
     // Display only: the request of this page was refused, and the next request gets the same answer. Then the page does
     // not send itself again (push reload, Poll in Browser), and a click of the user continues the login.
     private boolean autoSubmitStopped = false;
+    // Only for this request, not in the page: "Hide Server Error Messages" kept a text of privacyIDEA out of the form. Gson
+    // does not write a transient field, so the page and authenticationFormData do not have it.
+    private transient boolean serverMessageHidden = false;
 
     public AuthenticationForm(Configuration configuration)
     {
@@ -139,6 +142,16 @@ public class AuthenticationForm
     public void setErrorMessage(String errorMessage)
     {
         this.errorMessage = errorMessage;
+    }
+
+    public boolean isServerMessageHidden()
+    {
+        return serverMessageHidden;
+    }
+
+    public void setServerMessageHidden(boolean serverMessageHidden)
+    {
+        this.serverMessageHidden = serverMessageHidden;
     }
 
     public String getImage()

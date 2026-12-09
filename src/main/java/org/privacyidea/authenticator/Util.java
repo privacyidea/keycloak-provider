@@ -417,6 +417,21 @@ public class Util
     }
 
     /**
+     * Puts the text of a refusal or an error answer of privacyIDEA into the form, if the page may show it. If "Hide Server
+     * Error Messages" keeps it out, the form notes that, so that the page shows the provider's text instead.
+     *
+     * @param authForm the form of the page
+     * @param config   the configuration of the provider
+     * @param message  the text of privacyIDEA, or null
+     */
+    void setServerMessage(AuthenticationForm authForm, Configuration config, String message)
+    {
+        String visible = visibleServerMessage(config, message);
+        authForm.setErrorMessage(visible);
+        authForm.setServerMessageHidden(visible == null && StringUtil.isNotBlank(message));
+    }
+
+    /**
      * Evaluate the response from privacyIDEA and set the form values accordingly. If there is a response, a new AuthenticationForm is created
      * and returned. Some values of the old form can be retained if they are not set to new values by the last response.
      * If there is no response, the old form is returned.
@@ -441,7 +456,7 @@ public class Util
             authForm.setRememberDeviceChecked(rememberDeviceChecked);
             if (response.error != null)
             {
-                authForm.setErrorMessage(visibleServerMessage(config, response.error.message));
+                setServerMessage(authForm, config, response.error.message);
             }
 
             // New challenges
@@ -459,8 +474,7 @@ public class Util
                 // If the response is not successful, set the error message and restore the previous response to the authform
                 authForm = showEarlierChallenges(authForm, context, config);
                 // An error answer has its text in the error, a refusal in the message
-                authForm.setErrorMessage(visibleServerMessage(config, response.error != null ? response.error.message
-                                                                                             : response.message));
+                setServerMessage(authForm, config, response.error != null ? response.error.message : response.message);
             }
         }
         return authForm;

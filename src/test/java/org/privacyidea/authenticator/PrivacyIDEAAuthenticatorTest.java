@@ -3430,10 +3430,14 @@ public class PrivacyIDEAAuthenticatorTest
     @Test
     public void hideServerErrorMessagesShowsTheProvidersText()
     {
-        // request, Keycloak's message box without the setting, error of the form without the setting. privacyIDEA's text
-        // is always "wrong otp pin".
+        // request, Keycloak's message box without the setting (null: none), error of the form without the setting.
+        // privacyIDEA's text is always "wrong otp pin".
         String text = "wrong otp pin";
         Object[][] table = {
+                {"Send Password refused before the second step", null, text},
+                {"Send Password refused after the provider's form", null, text},
+                {"Trigger Challenge with an error answer before the second step", null, text},
+                {"Trigger Challenge with an error answer after the provider's form", text, null},
                 {"OTP refused", Const.MSG_AUTH_FAILED, text},
                 {"OTP refused after a challenge", text, text},
                 {"OTP with an error answer", text, null},
@@ -3448,8 +3452,21 @@ public class PrivacyIDEAAuthenticatorTest
                 setup();
                 String request = (String) row[0];
                 String message = request + (hide ? ", hidden" : ", shown");
-                PrivacyIDEA privacyIDEA = mockRealm(hide ? Map.of(Const.CONFIG_HIDE_SERVER_MESSAGES, "true") : Map.of(), true);
-                currentUser = rdUser;
+                Map<String, String> config = new HashMap<>();
+                if (hide)
+                {
+                    config.put(Const.CONFIG_HIDE_SERVER_MESSAGES, "true");
+                }
+                if (request.startsWith("Send Password"))
+                {
+                    config.put(Const.CONFIG_SEND_PASSWORD, "true");
+                }
+                if (request.startsWith("Trigger Challenge"))
+                {
+                    config.put(Const.CONFIG_TRIGGER_CHALLENGE, "true");
+                }
+                PrivacyIDEA privacyIDEA = mockRealm(config, true);
+                currentUser = request.endsWith("provider's form") ? null : rdUser;
                 Map<String, String> notes = new HashMap<>();
                 when(authenticationSession.getAuthNote(anyString())).thenAnswer(i -> notes.get(i.<String>getArgument(0)));
                 doAnswer(i -> notes.put(i.getArgument(0), i.getArgument(1))).when(authenticationSession)
@@ -3460,8 +3477,28 @@ public class PrivacyIDEAAuthenticatorTest
                 PIResponse error = new PIResponse();
                 error.error = new PIError(904, text);
                 AuthenticationFormResult piFormResult = new AuthenticationFormResult();
+                boolean firstRun = request.endsWith("before the second step");
                 switch (request)
                 {
+                    case "Send Password refused before the second step", "Send Password refused after the provider's form",
+                         "Trigger Challenge with an error answer before the second step",
+                         "Trigger Challenge with an error answer after the provider's form" ->
+                    {
+                        // The password of the Keycloak password form, or of the provider's own form
+                        when(privacyIDEA.validateCheck(eq("rd-user"), eq("secret"), any(), anyMap(), anyMap())).thenReturn(refusal);
+                        when(privacyIDEA.triggerChallenges(eq("rd-user"), anyMap(), anyMap())).thenReturn(error);
+                        if (firstRun)
+                        {
+                            MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
+                            formData.add(PASSWORD, "secret");
+                            postForm(formData);
+                            fromKeycloakPasswordForm();
+                        }
+                        else
+                        {
+                            firstStepPost(Mode.USERNAMEPASSWORD, "rd-user");
+                        }
+                    }
                     case "OTP refused", "OTP refused after a challenge", "OTP with an error answer" ->
                     {
                         if (request.endsWith("after a challenge"))
@@ -3504,9 +3541,25 @@ public class PrivacyIDEAAuthenticatorTest
                     }
                 }
 
-                authenticator.action(context);
+                if (firstRun)
+                {
+                    authenticator.authenticate(context);
+                }
+                else
+                {
+                    authenticator.action(context);
+                }
 
-                verify(kcForm, description(message)).setError(hide ? Const.MSG_AUTH_FAILED : (String) row[1]);
+                // Each setError replaces the error before, so the page shows the last one
+                String box = null;
+                for (Invocation invocation : Mockito.mockingDetails(kcForm).getInvocations())
+                {
+                    if ("setError".equals(invocation.getMethod().getName()))
+                    {
+                        box = invocation.getArgument(0);
+                    }
+                }
+                assertEquals(message, hide ? Const.MSG_AUTH_FAILED : row[1], box);
                 AuthenticationForm shown = shownForm();
                 assertEquals(message, hide ? null : row[2], shown.getErrorMessage());
                 if (hide)
@@ -3515,6 +3568,9 @@ public class PrivacyIDEAAuthenticatorTest
                     assertFalse(message, shown.toString().contains(text));
                     assertFalse(message, shown.toMap().toString().contains(text));
                 }
+                // The note for this request is not part of the page
+                assertFalse(message, shown.toString().contains("serverMessageHidden"));
+                assertFalse(message, shown.toMap().containsKey("serverMessageHidden"));
             }
         }
     }

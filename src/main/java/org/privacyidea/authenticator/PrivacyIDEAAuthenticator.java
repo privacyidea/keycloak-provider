@@ -1298,7 +1298,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             // Check failed auth vs real error
             else if (response.error != null)
             {
-                piForm.setErrorMessage(util.visibleServerMessage(config, response.error.message));
+                util.setServerMessage(piForm, config, response.error.message);
                 kcForm.setError(serverError(config, response.error.message));
                 context.failureChallenge(AuthenticationFlowError.INVALID_CREDENTIALS, createForm(kcForm, piForm));
             }
@@ -1817,6 +1817,13 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
      */
     private Response createForm(LoginFormsProvider kcForm, AuthenticationForm piForm)
     {
+        // "Hide Server Error Messages" kept a text of privacyIDEA out of the form. Some pages set no error of their own,
+        // for example after a refusal of Send Password. So the page shows the provider's text, and the user sees that the
+        // check failed. A page that set its own error after the refusal set this text too.
+        if (piForm.isServerMessageHidden())
+        {
+            kcForm.setError(MSG_AUTH_FAILED);
+        }
         kcForm.setAttribute(AUTH_FORM, piForm);
         kcForm.setAttribute(AUTH_FORM_DATA, piForm.toMap());
         return kcForm.createForm(FORM_FILE_NAME);
