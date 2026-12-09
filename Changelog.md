@@ -13,6 +13,10 @@
     (#221). Before, its links went to the endpoint of the login protocol, for example `/protocol/openid-connect/auth`,
     and ended in an error such as "Missing parameter: response_type". Keycloak 26.5 and later already make the right
     links.
+* Fix: The login page sends its form only once (#260). Before, Enter after the automatic submit of the OTP, a paste
+    with Ctrl+V or a double click on Sign In sent the form two or three times, and Keycloak showed "Action expired".
+    The automatic submit now reacts to a change of the OTP field, also to a paste with the mouse, and no longer to the
+    release of any key.
 * Feature: "Remember this device" lets a user skip the second factor on later logins from the same browser. Enabled
     via the "Remember Device" setting together with the "API Key" of an API client in privacyIDEA, and needs
     privacyIDEA 3.14 or later with a `remember_device` policy, and HTTPS. Only offered when the password of the same
