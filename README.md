@@ -83,6 +83,42 @@ The page must send the same fields to Keycloak as `privacyIDEA.ftl` does:
 
 Use `privacyIDEA.ftl` and `pi-form.js` as the reference.
 
+## Client JavaScript requirements
+
+The login page of the provider uses JavaScript for WebAuthn, passkeys and some convenience features. One-time
+passwords and push also work without JavaScript.
+
+Some clients do not run the script of the page. An example is an old browser that an app embeds, for example when
+Entra ID calls Keycloak as an external authentication method. The page then works as a plain HTML form. This happens
+in two cases:
+
+- JavaScript is off.
+- JavaScript is on, but the script of the page cannot run to the end. An example is Internet Explorer 11, which
+  cannot parse the script.
+
+The script uses syntax up to ES2017, for example `async` functions. The legacy Microsoft Edge engine (EdgeHTML 18)
+supports this syntax. It has no `requestSubmit`, so the script sends the form with `submit()` there.
+
+Works without JavaScript:
+
+- The username and password form of the provider.
+- One-time passwords, also the answer to a challenge-response token such as email or SMS.
+- Push. The push page shows the button "I confirmed on my device", and each click checks the push once. With
+  JavaScript, the page checks the push by itself and hides the button.
+- The buttons "One-Time-Password" and "Push", which change the token type.
+- "Remember this device". Keycloak sets the cookie in its HTTP response, so the cookie does not need JavaScript.
+- An enrollment with a QR code (`enroll_via_multichallenge`), and the button "Cancel Enrollment" of an optional
+  enrollment.
+
+Needs JavaScript, and is hidden without it:
+
+- WebAuthn and passkeys, with their buttons. They also need a browser with the WebAuthn API and HTTPS. Without the
+  WebAuthn API, the page also hides their buttons.
+- Passkey autofill.
+- *Poll in Browser*. Without JavaScript, the user selects "Push" and confirms the push with the button.
+- The automatic submit of the OTP field. Without JavaScript, the user selects "Sign in".
+- The button "Reset Login" on the passkey page.
+
 ## Manual build with source code
 
 * First, the client submodule has to be build using maven: ``mvn clean install`` in ``java-client``.

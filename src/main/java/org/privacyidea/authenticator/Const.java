@@ -42,6 +42,11 @@ final class Const
     // JavaScript, for example Keycloakify
     static final String AUTH_FORM_DATA = "authenticationFormData";
     static final String FORM_OTP = "otp";
+    // The buttons of the page that also work without JavaScript. The browser sends the name of the button that the user
+    // clicked, and the script sends the form with the same names.
+    static final String FORM_SIGN_IN = "login";
+    static final String FORM_NEW_MODE = "newMode";
+    static final String FORM_CANCEL_ENROLLMENT = "cancelEnrollment";
 
     // Keycloak 26.4 and later: the credential types that the login checked, as a JSON array (AuthenticationProcessor)
     static final String NOTE_AUTHN_CREDENTIALS = "authn.credentials";

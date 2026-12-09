@@ -30,9 +30,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Renders the login template privacyIDEA.ftl as Keycloak does (FreeMarker with HTML output format) and checks which parts
@@ -44,6 +48,8 @@ public class TemplateRenderTest
     private static final String RELOAD = "setPushReload(";
     private static final String POLL_IN_BROWSER = "startPollingInBrowser(\"https://poll.example.com\"";
     private static final String SIGN_IN = "id=\"kc-login\"";
+    // The button of a push page for a browser without the script. The script hides it.
+    private static final String PUSH_CONFIRM = "id=\"pushConfirmButton\"";
     private static final String QR_CODE = "alt=\"challenge_img\"";
     private static final String PASSKEY_STARTS = "passkeyAuthentication(\"";
     private static final String PASSKEY_BUTTON = "id=\"retryPasskeyAuthentication\"";
@@ -55,9 +61,10 @@ public class TemplateRenderTest
     private static final String REGISTRATION_STARTS = "registerPasskey(\"REG\")";
     // The text that the push is not answered yet. The stub of msg gives the key.
     private static final String PUSH_NOT_ANSWERED = "MSG:privacyidea.pushNotYetVerified";
-    private static final List<String> MARKERS = List.of(RELOAD, POLL_IN_BROWSER, SIGN_IN, QR_CODE, PASSKEY_STARTS,
-                                                        PASSKEY_BUTTON, PASSKEY_ONLY_STARTS, PASSKEY_ONLY_BUTTON,
-                                                        WEBAUTHN_STARTS, REGISTRATION_STARTS, PUSH_NOT_ANSWERED);
+    private static final List<String> MARKERS = List.of(RELOAD, POLL_IN_BROWSER, SIGN_IN, PUSH_CONFIRM, QR_CODE,
+                                                        PASSKEY_STARTS, PASSKEY_BUTTON, PASSKEY_ONLY_STARTS,
+                                                        PASSKEY_ONLY_BUTTON, WEBAUTHN_STARTS, REGISTRATION_STARTS,
+                                                        PUSH_NOT_ANSWERED);
 
     /**
      * The Keycloak message of the page, as Keycloak gives it to the template
@@ -169,9 +176,11 @@ public class TemplateRenderTest
         // name, page, changes to the page (null: none), Keycloak message (null: none), expected parts of the page
         Message refused = error(Const.MSG_AUTH_FAILED);
         Object[][] table = {
-                {"push pending", PUSH, null, null, Set.of(RELOAD)},
+                {"push pending", PUSH, null, null, Set.of(RELOAD, PUSH_CONFIRM)},
                 // The push page sends itself again while the push is not answered. It shows its prompt, not a text.
-                {"push sent again", PUSH, PUSH_NOT_VERIFIED, null, Set.of(RELOAD)},
+                {"push sent again", PUSH, PUSH_NOT_VERIFIED, null, Set.of(RELOAD, PUSH_CONFIRM)},
+                // A click on the button of the push page found the push not answered yet
+                {"push button clicked", PUSH, PUSH_PENDING, null, Set.of(RELOAD, PUSH_CONFIRM, PUSH_NOT_ANSWERED)},
                 // The Keycloak error tells that the push failed, so the page does not also tell that it is not answered
                 {"OTP page after a failed poll of the push", OTP_AFTER_PUSH, PUSH_NOT_VERIFIED, error(Const.MSG_PUSH_FAILED),
                  Set.of(SIGN_IN)},
@@ -179,7 +188,7 @@ public class TemplateRenderTest
                 {"OTP page after an accepted push", OTP_AFTER_PUSH, PUSH_NOT_VERIFIED, null, Set.of(SIGN_IN)},
                 // After a refusal that the next request gets again, the page keeps its content and a click goes on
                 {"push after a refusal", PUSH, REFUSED, refused, Set.of(SIGN_IN)},
-                {"push enrollment pending", PUSH_ENROLLMENT, null, null, Set.of(RELOAD, QR_CODE)},
+                {"push enrollment pending", PUSH_ENROLLMENT, null, null, Set.of(RELOAD, PUSH_CONFIRM, QR_CODE)},
                 {"push enrollment after a refusal", PUSH_ENROLLMENT, REFUSED, refused, Set.of(SIGN_IN, QR_CODE)},
                 {"poll in browser", POLL_IN_BROWSER_PAGE, null, null, Set.of(POLL_IN_BROWSER, SIGN_IN)},
                 {"poll in browser after a refusal", POLL_IN_BROWSER_PAGE, REFUSED, refused, Set.of(SIGN_IN)},
@@ -248,6 +257,124 @@ public class TemplateRenderTest
             for (String marker : MARKERS)
             {
                 assertEquals(row[0] + ", " + marker, ((Set<?>) row[4]).contains(marker), page.contains(marker));
+            }
+        }
+    }
+
+    private static final Pattern CONTROL = Pattern.compile("<(input|button)\\b[^>]*>");
+    private static final Pattern CLASS = Pattern.compile("class=\"([^\"]*)\"");
+
+    @Test
+    public void withoutTheScriptThePageShowsOnlyControlsThatWork()
+    {
+        // Without JavaScript, or when the script cannot run to the end, a control that needs the script stays hidden. A
+        // control that works without the script is a form field. pages, changes to the page (null: none)
+        Consumer<AuthenticationForm> firstStep = f -> f.setMode(Mode.USERNAMEPASSWORD);
+        Consumer<AuthenticationForm> pushWithOtp = f ->
+        {
+            PUSH.accept(f);
+            f.setOtpAvailable(true);
+        };
+        Consumer<AuthenticationForm> optionalEnrollment = f ->
+        {
+            f.setMode(Mode.OTP);
+            f.setOtpImage("data:image/png;base64,QR");
+            f.setEnrollViaMultichallenge(true);
+            f.setEnrollViaMultichallengeOptional(true);
+        };
+        Consumer<AuthenticationForm> optionalPushEnrollment = f ->
+        {
+            PUSH_ENROLLMENT.accept(f);
+            f.setEnrollViaMultichallengeOptional(true);
+        };
+        // A passkey challenge next to the OTP challenge, for example with the policy passkey_trigger_by_pin
+        Consumer<AuthenticationForm> otpWithPasskey = f ->
+        {
+            f.setMode(Mode.OTP);
+            f.setPasskeyChallenge("{\"challenge\":\"abc\"}");
+        };
+        Consumer<AuthenticationForm> otpWithWebAuthn = f ->
+        {
+            f.setMode(Mode.OTP);
+            f.setWebAuthnSignRequest("SIGNREQ");
+        };
+        Consumer<AuthenticationForm> otpOnly = f -> f.setMode(Mode.OTP);
+        Object[][] table = {
+                {"first step", firstStep, null},
+                {"push", PUSH, null},
+                {"push with OTP", pushWithOtp, null},
+                {"push with OTP after a refusal", pushWithOtp, REFUSED},
+                {"push enrollment", PUSH_ENROLLMENT, null},
+                {"optional push enrollment", optionalPushEnrollment, null},
+                {"optional enrollment", optionalEnrollment, null},
+                {"OTP after push", OTP_AFTER_PUSH, null},
+                {"OTP only", otpOnly, null},
+                {"OTP with passkey", otpWithPasskey, null},
+                {"OTP with WebAuthn", otpWithWebAuthn, null},
+                {"poll in browser", POLL_IN_BROWSER_PAGE, null},
+                {"passkey", PASSKEY, null},
+                {"passkey only", PASSKEY_ONLY, null},
+                {"passkey only with its error", PASSKEY_ONLY, PASSKEY_ERROR},
+                {"WebAuthn", WEBAUTHN, null},
+                {"WebAuthn with push", WEBAUTHN_WITH_POLL_IN_BROWSER, null},
+                {"WebAuthn with remember device", WEBAUTHN, BOX_WITHOUT_CLICK},
+                {"passkey registration", PASSKEY_REGISTRATION, null},
+        };
+        for (Object[] row : table)
+        {
+            AuthenticationForm form = new AuthenticationForm(new Configuration(Map.of()));
+            form.setChallengesTriggered(true);
+            //noinspection unchecked
+            ((Consumer<AuthenticationForm>) row[1]).accept(form);
+            if (row[2] != null)
+            {
+                //noinspection unchecked
+                ((Consumer<AuthenticationForm>) row[2]).accept(form);
+            }
+            String page = render(form, null);
+            String name = (String) row[0];
+
+            String firstSubmit = null;
+            Matcher control = CONTROL.matcher(page);
+            while (control.find())
+            {
+                String tag = control.group();
+                Matcher classes = CLASS.matcher(tag);
+                String cssClass = classes.find() ? classes.group(1) : "";
+                boolean hiddenWithoutScript = cssClass.contains("pi-script") || cssClass.contains("pi-webauthn");
+                if (tag.contains("onclick="))
+                {
+                    // A button that only the script can use
+                    assertTrue(name + ": " + tag, hiddenWithoutScript);
+                }
+                if (tag.contains("type=\"submit\""))
+                {
+                    assertFalse(name + ": " + tag, hiddenWithoutScript);
+                    assertTrue(name + ": " + tag, tag.contains("name=\""));
+                    if (firstSubmit == null)
+                    {
+                        firstSubmit = tag;
+                    }
+                }
+            }
+            // Enter in the OTP field clicks the first submit button of the form
+            if (page.contains("id=\"otp\""))
+            {
+                assertTrue(name + ": " + firstSubmit, firstSubmit != null && firstSubmit.contains(SIGN_IN));
+            }
+            // A page that sends itself has a button for a browser without the script, which the script hides
+            if (page.contains(RELOAD))
+            {
+                assertTrue(name, Pattern.compile("pi-no-script\">\\s*<input[^>]*name=\"login\"[^>]*type=\"submit\"")
+                                        .matcher(page).find());
+            }
+            // The box of the other login options shows without the script only with a button that works without it
+            int options = page.indexOf("id=\"alternateToken\"");
+            if (options >= 0)
+            {
+                String box = page.substring(options, page.indexOf("showScriptControls();"));
+                String boxTag = box.substring(0, box.indexOf('>'));
+                assertEquals(name, !box.contains("type=\"submit\""), boxTag.contains("pi-script"));
             }
         }
     }

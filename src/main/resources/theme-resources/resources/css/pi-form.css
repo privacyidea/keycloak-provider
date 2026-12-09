@@ -18,3 +18,9 @@
 {
 	margin-top: 20px;
 }
+
+/* Controls that need the script stay hidden until the script shows them, see privacyIDEA.ftl */
+.pi-script, .pi-webauthn
+{
+	display: none !important;
+}

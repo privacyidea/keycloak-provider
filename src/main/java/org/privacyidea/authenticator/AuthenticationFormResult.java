@@ -49,9 +49,13 @@ public class AuthenticationFormResult
 
     /**
      * @param json the result that the browser sent
-     * @return the result, or null for an empty or a broken result
+     * @return the result, or null for a broken result. An empty result is the result of a page whose script did not run,
+     * for example in a browser without JavaScript. It is a result without data, as the script sends it without a click.
      */
     public static AuthenticationFormResult fromJson(String json) {
+        if (json == null || json.isBlank()) {
+            return new AuthenticationFormResult();
+        }
         try {
             return new Gson().fromJson(json, AuthenticationFormResult.class);
         } catch (JsonParseException e) {

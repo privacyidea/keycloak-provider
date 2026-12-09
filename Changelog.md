@@ -2,6 +2,13 @@
 
 ### Unreleased
 
+* Feature: The login page also works without JavaScript, and when its script cannot run, for example in an old browser
+    that an app embeds. Without the script, the user can log in with the password and a one-time password, confirm a
+    push with the button "I confirmed on my device", change between one-time password and push, use "Remember this
+    device", and cancel an optional enrollment. The page hides the buttons that need the script, for example WebAuthn
+    and passkeys, until the script shows them. The buttons for WebAuthn and passkeys also stay hidden in a browser
+    without the WebAuthn API. In a browser without `requestSubmit`, the script sends the form with `submit()`. The
+    button "Cancel Enrollment" is now below the Sign In button. See "Client JavaScript requirements" in the README.
 * Feature: "Remember this device" lets a user skip the second factor on later logins from the same browser. Enabled
     via the "Remember Device" setting together with the "API Key" of an API client in privacyIDEA, and needs
     privacyIDEA 3.14 or later with a `remember_device` policy, and HTTPS. Only offered when the password of the same

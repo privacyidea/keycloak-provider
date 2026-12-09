@@ -1138,11 +1138,15 @@ public class PrivacyIDEAAuthenticatorTest
     @Test
     public void modeChangeToTheFirstStepStartsTheLoginAgain()
     {
-        // new mode of the mode change, expected start of the login again
+        // new mode of the mode change, by a button without the script (else: by the script), expected start of the login
+        // again
         Object[][] table = {
-                {Mode.USERNAMEPASSWORD, true},
-                {Mode.USERNAME, true},
-                {Mode.PUSH, false},
+                {Mode.USERNAMEPASSWORD, false, true},
+                {Mode.USERNAME, false, true},
+                {Mode.PUSH, false, false},
+                {Mode.USERNAMEPASSWORD, true, true},
+                {Mode.USERNAME, true, true},
+                {Mode.PUSH, true, false},
         };
         for (Object[] row : table)
         {
@@ -1152,15 +1156,24 @@ public class PrivacyIDEAAuthenticatorTest
             when(privacyIDEA.validateCheck(anyString(), anyString(), any(), anyMap(), anyMap()))
                     .thenReturn(answer("reject"));
             AuthenticationFormResult piFormResult = new AuthenticationFormResult();
-            piFormResult.modeChanged = true;
-            piFormResult.newMode = (Mode) row[0];
+            boolean button = (boolean) row[1];
+            if (!button)
+            {
+                piFormResult.modeChanged = true;
+                piFormResult.newMode = (Mode) row[0];
+            }
             otpPost(piFormResult, null);
             context.getHttpRequest().getDecodedFormParameters().add(PASSWORD, "guess");
+            if (button)
+            {
+                context.getHttpRequest().getDecodedFormParameters().add(Const.FORM_NEW_MODE, row[0].toString());
+                context.getHttpRequest().getDecodedFormParameters().putSingle(AUTH_FORM_RESULT, "");
+            }
 
             authenticator.action(context);
 
             String message = Arrays.toString(row);
-            if ((boolean) row[1])
+            if ((boolean) row[2])
             {
                 verify(context).resetFlow();
                 verify(privacyIDEA, never()).validateCheck(anyString(), anyString(), any(), anyMap(), anyMap());
@@ -2819,7 +2832,8 @@ public class PrivacyIDEAAuthenticatorTest
                 {"nothing", true},
                 {"nothing", false},
                 {"no form result", true},
-                {"an empty form result", true},
+                // An empty result is the result of a page without the script, but the request has no form
+                {"an empty form result and no form", true},
                 {"a broken form result", true},
                 {"no form", true},
                 {"an empty form", true},
@@ -2827,6 +2841,8 @@ public class PrivacyIDEAAuthenticatorTest
                 {"a broken form", false},
                 // A mode that this version does not know. A form with such a mode gets the mode OTP.
                 {"a mode change to an unknown mode", true},
+                {"a mode button with an unknown mode", true},
+                {"a mode button without a mode", true},
         };
         for (Object[] row : table)
         {
@@ -2855,7 +2871,7 @@ public class PrivacyIDEAAuthenticatorTest
             switch (request)
             {
                 case "no form result" -> formData.add(AUTH_FORM, piForm.toString());
-                case "an empty form result" -> formData.add(AUTH_FORM_RESULT, "");
+                case "an empty form result and no form" -> formData.add(AUTH_FORM_RESULT, "");
                 case "a broken form result" -> formData.add(AUTH_FORM_RESULT, "{\"modeChanged\": \"x\"");
                 case "no form" -> formData.add(AUTH_FORM_RESULT, new AuthenticationFormResult().toString());
                 case "an empty form" ->
@@ -2872,6 +2888,18 @@ public class PrivacyIDEAAuthenticatorTest
                 {
                     formData.add(AUTH_FORM_RESULT, "{\"modeChanged\":true,\"newMode\":\"sms\"}");
                     formData.add(AUTH_FORM, piForm.toString());
+                }
+                case "a mode button with an unknown mode" ->
+                {
+                    formData.add(AUTH_FORM_RESULT, "");
+                    formData.add(AUTH_FORM, piForm.toString());
+                    formData.add(Const.FORM_NEW_MODE, "sms");
+                }
+                case "a mode button without a mode" ->
+                {
+                    formData.add(AUTH_FORM_RESULT, "");
+                    formData.add(AUTH_FORM, piForm.toString());
+                    formData.add(Const.FORM_NEW_MODE, "");
                 }
                 default ->
                 {
@@ -3217,6 +3245,176 @@ public class PrivacyIDEAAuthenticatorTest
         assertEquals(Mode.OTP, shownForm().getMode());
         // The old challenge that came back with the form is not shown in the second step
         assertNull(shownForm().getPasskeyMediationChallenge());
+    }
+
+    @Test
+    public void pageWithoutTheScriptGetsTheAnswerOfThePageWithIt()
+    {
+        // Without JavaScript, the field for the result of the script is empty, and the browser sends the field of the
+        // button that the user clicked. Each request gets the same answer as the request that the script sends for the
+        // same click. The script sends the result with its origin, and the fields of the submit buttons that the user
+        // clicked.
+        String[] requests = {"first form", "OTP", "OTP with remember device", "change to push", "change to OTP",
+                             "cancel enrollment", "push button, pending", "push button, accepted"};
+        for (String request : requests)
+        {
+            for (boolean script : new boolean[]{true, false})
+            {
+                setup();
+                String message = request + (script ? ", with the script" : ", without the script");
+                PrivacyIDEA privacyIDEA = mockRealm(Map.of(Const.CONFIG_REMEMBER_DEVICE, "true", Const.CONFIG_API_KEY, "key"),
+                                                    true);
+                currentUser = "first form".equals(request) ? null : rdUser;
+                Map<String, String> notes = new HashMap<>();
+                notes.put(Const.NOTE_PUSH_TRANSACTION_ID, "tx-push");
+                notes.put(Const.NOTE_OTP_TRANSACTION_ID, "tx-push");
+                notes.put(Const.NOTE_ENROLLMENT_TRANSACTION_ID, "tx-enroll");
+                notes.put(Const.NOTE_REMEMBER_DEVICE_OFFERED, "true");
+                when(authenticationSession.getAuthNote(anyString())).thenAnswer(i -> notes.get(i.<String>getArgument(0)));
+                when(privacyIDEA.validateCheck(eq("rd-user"), any(), any(), anyMap(), anyMap())).thenReturn(answer("accept"));
+                when(privacyIDEA.validateCheckCancelEnrollment(any(), anyMap())).thenReturn(answer("accept"));
+                when(privacyIDEA.pollTransaction("tx-push")).thenReturn(request.endsWith("accepted") ? ChallengeStatus.accept
+                                                                                                     : ChallengeStatus.pending);
+
+                AuthenticationForm piForm = new AuthenticationForm(new Configuration(Map.of()));
+                piForm.setOtpAvailable(true);
+                piForm.setPushAvailable(true);
+                piForm.setMode(switch (request)
+                               {
+                                   case "first form" -> Mode.USERNAMEPASSWORD;
+                                   case "change to OTP", "push button, pending", "push button, accepted" -> Mode.PUSH;
+                                   default -> Mode.OTP;
+                               });
+                AuthenticationFormResult piFormResult = new AuthenticationFormResult();
+                piFormResult.origin = "https://kc.example";
+                MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
+                // The fields that the page has
+                switch (request)
+                {
+                    case "first form" ->
+                    {
+                        formData.add(USERNAME, "rd-user");
+                        formData.add(PASSWORD, "secret");
+                    }
+                    case "OTP" -> formData.add(Const.FORM_OTP, "123456");
+                    case "OTP with remember device" ->
+                    {
+                        formData.add(Const.FORM_OTP, "123456");
+                        formData.add(Const.FORM_REMEMBER_DEVICE, "on");
+                    }
+                    case "change to push", "cancel enrollment" -> formData.add(Const.FORM_OTP, "");
+                    default ->
+                    {
+                    }
+                }
+                // The button that the user clicked
+                switch (request)
+                {
+                    case "change to push" -> formData.add(Const.FORM_NEW_MODE, "push");
+                    case "change to OTP" -> formData.add(Const.FORM_NEW_MODE, "otp");
+                    case "cancel enrollment" -> formData.add(Const.FORM_CANCEL_ENROLLMENT, "true");
+                    default -> formData.add(Const.FORM_SIGN_IN, "Sign in");
+                }
+                formData.add(AUTH_FORM_RESULT, script ? piFormResult.toString() : "");
+                formData.add(AUTH_FORM, piForm.toString());
+                postForm(formData);
+
+                authenticator.action(context);
+
+                switch (request)
+                {
+                    case "first form" ->
+                    {
+                        assertSame(message, rdUser, currentUser);
+                        verify(context, description(message)).challenge(any());
+                        assertEquals(message, Mode.OTP, shownForm().getMode());
+                    }
+                    case "OTP" ->
+                    {
+                        verify(privacyIDEA, description(message)).validateCheck(eq("rd-user"), eq("123456"), eq("tx-push"),
+                                                                                anyMap(), anyMap());
+                        verifySuccessReports("otp");
+                    }
+                    case "OTP with remember device" ->
+                    {
+                        ArgumentCaptor<Map<String, String>> params = ArgumentCaptor.forClass(Map.class);
+                        verify(privacyIDEA, description(message)).validateCheck(eq("rd-user"), eq("123456"), eq("tx-push"),
+                                                                                params.capture(), anyMap());
+                        assertEquals(message, "1", params.getValue().get(Const.PARAM_REQUEST_PERSISTENT_COOKIE));
+                        verifySuccessReports("otp");
+                    }
+                    case "change to push", "change to OTP" ->
+                    {
+                        verify(privacyIDEA, never().description(message)).validateCheck(any(), any(), any(), anyMap(), anyMap());
+                        verify(context, description(message)).challenge(any());
+                        assertEquals(message, "change to push".equals(request) ? Mode.PUSH : Mode.OTP, shownForm().getMode());
+                    }
+                    case "cancel enrollment" ->
+                    {
+                        verify(privacyIDEA, description(message)).validateCheckCancelEnrollment(eq("tx-enroll"), anyMap());
+                        verify(privacyIDEA, never().description(message)).validateCheck(any(), any(), any(), anyMap(), anyMap());
+                        verify(context, description(message)).success();
+                    }
+                    case "push button, pending" ->
+                    {
+                        // Each click polls the push once, and the page tells that the push is not answered yet
+                        verify(privacyIDEA, description(message)).pollTransaction("tx-push");
+                        verify(privacyIDEA, never().description(message)).validateCheck(any(), any(), any(), anyMap(), anyMap());
+                        verify(context, description(message)).challenge(any());
+                        assertEquals(message, Mode.PUSH, shownForm().getMode());
+                        assertEquals(message, Const.MSG_PUSH_PENDING, shownForm().getErrorMessage());
+                    }
+                    default ->
+                    {
+                        verify(privacyIDEA, description(message)).validateCheck(eq("rd-user"), eq(""), eq("tx-push"), anyMap(),
+                                                                                anyMap());
+                        verifySuccessReports("otp");
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void onlyAClickOnThePushPageWithAPendingPushGetsTheText()
+    {
+        // The script sends the push page again without a button, and the page shows its prompt. A click on the button of
+        // the push page, for example without the script, polls once. Only a pending push then gives the text that the push
+        // is not answered yet. A failed poll gives the OTP page with the error of the push. sent by a click (else: by the
+        // script), answer of the poll, expected mode and error of the page
+        Object[][] table = {
+                {false, ChallengeStatus.pending, Mode.PUSH, Const.MSG_PUSH_NOT_VERIFIED},
+                {true, ChallengeStatus.pending, Mode.PUSH, Const.MSG_PUSH_PENDING},
+                {false, ChallengeStatus.none, Mode.OTP, Const.MSG_PUSH_NOT_VERIFIED},
+                {true, ChallengeStatus.none, Mode.OTP, Const.MSG_PUSH_NOT_VERIFIED},
+        };
+        for (Object[] row : table)
+        {
+            setup();
+            String message = Arrays.toString(row);
+            PrivacyIDEA privacyIDEA = mockRealm(Map.of(), true);
+            currentUser = rdUser;
+            when(authenticationSession.getAuthNote(Const.NOTE_PUSH_TRANSACTION_ID)).thenReturn("tx-push");
+            when(privacyIDEA.pollTransaction("tx-push")).thenReturn((ChallengeStatus) row[1]);
+            AuthenticationForm piForm = new AuthenticationForm(new Configuration(Map.of()));
+            piForm.setMode(Mode.PUSH);
+            piForm.setPushAvailable(true);
+            MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
+            formData.add(AUTH_FORM_RESULT, (boolean) row[0] ? "" : new AuthenticationFormResult().toString());
+            formData.add(AUTH_FORM, piForm.toString());
+            if ((boolean) row[0])
+            {
+                formData.add(Const.FORM_SIGN_IN, "I confirmed on my device");
+            }
+            postForm(formData);
+
+            authenticator.action(context);
+
+            verify(context, description(message)).challenge(any());
+            verify(privacyIDEA, never().description(message)).validateCheck(any(), any(), any(), anyMap(), anyMap());
+            assertEquals(message, row[2], shownForm().getMode());
+            assertEquals(message, row[3], shownForm().getErrorMessage());
+        }
     }
 
     // --- Helpers
