@@ -17,7 +17,12 @@
     <#-- The layout reads the global variable before the data of Keycloak -->
     <#global locale = locale + {"supported": piLanguages}>
 </#if>
-<!-- BASE JS SCRIPT: Create the formResult object (AuthenticationFormResult.java) -->
+<!-- BASE JS SCRIPT: Create the formResult object (AuthenticationFormResult.java).
+     Each inline script below checks that the function of pi-form.js exists before the call. A browser that cannot load or
+     run pi-form.js, for example the IE11 engine of an embedded browser, then gets no error from these scripts. Such a
+     browser can show each script error in a dialog. The buttons that need the script stay hidden, because
+     showScriptControls does not run.
+     The buttons with an onclick have the class pi-webauthn or pi-script, so they need no check. -->
 <script>
     //let data = "${authenticationForm}";
     //console.log(data.replace(/(&quot;)/g, "\""));
@@ -175,7 +180,9 @@
                     <#if authenticationForm.passkeyRegistration?has_content>
                         <#if !noDialogStart>
                         <script>
-                            registerPasskey("${authenticationForm.passkeyRegistration}");
+                            if (typeof registerPasskey === "function") {
+                                registerPasskey("${authenticationForm.passkeyRegistration}");
+                            }
                         </script>
                         </#if>
                         <input class="pf-v5-c-button pf-m-primary pf-m-block pi-webauthn" id="retryPasskeyRegistration"
@@ -253,14 +260,18 @@
                 <!-- Only trigger passkey authentication automatically if there has been no error before -->
             <#if authenticationForm.passkeyChallenge?has_content && !noDialogStart && dialogAutoStart>
                 <script>
-                    passkeyAuthentication("${authenticationForm.passkeyChallenge}", "${authenticationForm.mode}");
+                    if (typeof passkeyAuthentication === "function") {
+                        passkeyAuthentication("${authenticationForm.passkeyChallenge}", "${authenticationForm.mode}");
+                    }
                 </script>
             </#if>
                 <!-- Passkey autofill (conditional mediation) on the first form: the browser offers the passkeys
                      in the autofill of the username field -->
             <#if authenticationForm.passkeyMediationChallenge?has_content>
                 <script>
-                    startPasskeyMediation("${authenticationForm.passkeyMediationChallenge}");
+                    if (typeof startPasskeyMediation === "function") {
+                        startPasskeyMediation("${authenticationForm.passkeyMediationChallenge}");
+                    }
                 </script>
             </#if>
             </#if> <!-- ENDIF PASSKEY DISABLED -->
@@ -269,25 +280,33 @@
             <!-- AUTO SUBMIT -->
             <#if authenticationForm.autoSubmitLength?has_content>
                 <script>
-                    setAutoSubmit("${authenticationForm.autoSubmitLength}");
+                    if (typeof setAutoSubmit === "function") {
+                        setAutoSubmit("${authenticationForm.autoSubmitLength}");
+                    }
                 </script>
             </#if>
             <!-- PUSH POLLING: not after a refusal that the next request gets again -->
             <#if authenticationForm.mode = "push" && !authenticationForm.autoSubmitStopped>
                 <script>
-                    setPushReload(${authenticationForm.pollInterval});
+                    if (typeof setPushReload === "function") {
+                        setPushReload(${authenticationForm.pollInterval});
+                    }
                 </script>
             </#if>
             <#if authenticationForm.pollInBrowserAvailable && !authenticationForm.autoSubmitStopped>
                 <script>
-                    startPollingInBrowser("${authenticationForm.pollInBrowserURL}", "${authenticationForm.transactionId}", "${url.resourcesPath}");
+                    if (typeof startPollingInBrowser === "function") {
+                        startPollingInBrowser("${authenticationForm.pollInBrowserURL}", "${authenticationForm.transactionId}", "${url.resourcesPath}");
+                    }
                 </script>
             </#if>
             <!-- WEBAUTHN: a page with an error does not start the dialog by itself. A button starts it. -->
             <#if authenticationForm.mode = "webauthn" && authenticationForm.webAuthnSignRequest?has_content>
                 <#if dialogAutoStart && !noDialogStart>
                 <script>
-                    webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}');
+                    if (typeof webAuthnAuthentication === "function") {
+                        webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}');
+                    }
                 </script>
                 </#if>
                 <#if authenticationForm.passkeyChallenge?has_content || authenticationForm.passkeyRegistration?has_content
@@ -308,7 +327,11 @@
                            name="retryPasskeyLogin" type="button" onclick="requestPasskeyLogin()"
                            value="${msg('privacyidea.passkeyRetryButton')}"/>
                 <#else>
-                    <script>requestPasskeyLogin()</script>
+                    <script>
+                        if (typeof requestPasskeyLogin === "function") {
+                            requestPasskeyLogin();
+                        }
+                    </script>
                 </#if>
             </#if>
 
@@ -347,11 +370,19 @@
                 </div>
             </#if>
             <script>
-                // The script ran to the end: show the controls that need it
-                showScriptControls();
+                // pi-form.js ran to the end: show the controls that need it. Without pi-form.js, the page writes one
+                // error to the console. A browser without the console object gets no message.
+                if (typeof showScriptControls === "function") {
+                    showScriptControls();
+                } else if (typeof console !== "undefined" && console.error) {
+                    console.error("privacyIDEA: pi-form.js did not load or did not run. The page works as a plain form, "
+                                  + "without WebAuthn, passkeys, the automatic submit and the automatic push check.");
+                }
                 // If none of the buttons of the "other login options" are shown, hide the whole div with the text
                 // This is easier than having a huge check for the div, as each button can have its own logic
-                setLoginOptionsVisibility();
+                if (typeof setLoginOptionsVisibility === "function") {
+                    setLoginOptionsVisibility();
+                }
             </script>
         </form>
     </#if>
