@@ -21,6 +21,10 @@
     force protection locks a user, the second step checks no credential of that user and triggers no challenges.
 * Security: "Send Password" sends only the password of an earlier form that checked it, or of a direct grant.
 * Security: A form that asks for a step that does not fit the login starts the login again.
+* Security: Passkey and WebAuthn checks send the origin of the Keycloak URL to privacyIDEA. A page with another origin
+    sends no check.
+* Security: A user that an `id_token_hint` selected without a verification always gets the second factor, also if the
+    group settings let the user skip it.
 * Security: Poll in Browser is not used with an unsafe URL, for example with a query, quotes or a host such as
     `0x7f.1`. The Keycloak log says so.
 * Change: Requires privacyIDEA-java-client 1.7.0. The java-client does not follow HTTP redirects, so the "PrivacyIDEA

@@ -1,6 +1,7 @@
 package org.privacyidea.authenticator;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -123,6 +124,49 @@ public class Util
     static boolean isValidHeaderValue(String value)
     {
         return value != null && value.chars().allMatch(c -> c == '\t' || (c >= 0x20 && c <= 0x7e));
+    }
+
+    /**
+     * @return the origin of the URI as a browser writes it: the scheme and the host in lower case, and the port only if
+     * it is not the default port of the scheme. Null if the URI is not an http or https URI with a host.
+     */
+    static String origin(URI uri)
+    {
+        if (uri == null || uri.getScheme() == null || uri.getHost() == null)
+        {
+            return null;
+        }
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!scheme.equals("https") && !scheme.equals("http"))
+        {
+            return null;
+        }
+        int port = uri.getPort();
+        boolean defaultPort = port == -1 || (scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80);
+        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + (defaultPort ? "" : ":" + port);
+    }
+
+    /**
+     * @param text the origin that the page sent, for example "https://sso.example.com"
+     * @return the origin as {@link #origin(URI)} writes it. Null if the text is no origin, for example a URL with a path.
+     */
+    static String originOfText(String text)
+    {
+        if (text == null)
+        {
+            return null;
+        }
+        try
+        {
+            URI uri = new URI(text);
+            boolean onlyOrigin = uri.getRawUserInfo() == null && uri.getRawQuery() == null && uri.getRawFragment() == null
+                                 && (uri.getRawPath() == null || uri.getRawPath().isEmpty());
+            return onlyOrigin ? origin(uri) : null;
+        }
+        catch (URISyntaxException e)
+        {
+            return null;
+        }
     }
 
     /**

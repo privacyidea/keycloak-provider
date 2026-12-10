@@ -168,7 +168,8 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
         disablePasswordCheck.setName(Const.CONFIG_DISABLE_PASSWORD_CHECK);
         disablePasswordCheck.setLabel("Disable Password Check");
         disablePasswordCheck.setHelpText("Whether the user is required to enter the password. Can be disabled to add the keycloak password " +
-                                         "step after the privacyIDEA step or require no password at all.");
+                                         "step after the privacyIDEA step or require no password at all. Without a later password step, a user " +
+                                         "that the group settings let skip the second factor logs in with the username alone.");
         configProperties.add(disablePasswordCheck);
 
         ProviderConfigProperty disablePasskeyLogin = new ProviderConfigProperty();
@@ -231,7 +232,8 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
                                                    "audience are checked; expiry is not, because EntraID issues the hint already expired). " +
                                                    "If the keys cannot be fetched or verification fails, the request is rejected. Enable this " +
                                                    "to skip verification and trust the id_token_hint as-is. Only affects requests whose issuer " +
-                                                   "is an EntraID/Microsoft host.");
+                                                   "is an EntraID/Microsoft host. A user that an unverified token selected never skips the second factor " +
+                                                   "because of the group settings.");
         configProperties.add(disableIdTokenHintVerification);
 
         ProviderConfigProperty entraIdAudience = new ProviderConfigProperty();
