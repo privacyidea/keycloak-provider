@@ -24,11 +24,16 @@ import freemarker.cache.TemplateLoader;
 import freemarker.core.HTMLOutputFormat;
 import freemarker.template.Template;
 import freemarker.template.TemplateMethodModelEx;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -36,6 +41,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -53,7 +59,8 @@ public class TemplateRenderTest
     private static final String QR_CODE = "alt=\"challenge_img\"";
     private static final String PASSKEY_STARTS = "passkeyAuthentication(\"";
     private static final String PASSKEY_BUTTON = "id=\"retryPasskeyAuthentication\"";
-    private static final String PASSKEY_ONLY_STARTS = "requestPasskeyLogin()</script>";
+    // The script has a semicolon, the button has none
+    private static final String PASSKEY_ONLY_STARTS = "requestPasskeyLogin();";
     private static final String PASSKEY_ONLY_BUTTON = "id=\"retryPasskeyLogin\"";
     // The script has a semicolon, the buttons have none
     private static final String WEBAUTHN_STARTS = "webAuthnAuthentication('SIGNREQ', 'webauthn');";
@@ -411,6 +418,88 @@ public class TemplateRenderTest
         // Without languages, Keycloak sets no locale, and the page has no language links
         String page = render(new AuthenticationForm(new Configuration(Map.of())), null);
         assertFalse(page, page.contains("LANGUAGE:"));
+    }
+
+    /**
+     * Rule: a browser that cannot load or run pi-form.js or pi-webauthn.js, for example the IE11 engine of an embedded
+     * browser, gets no error from the inline scripts and event handlers of the page. Such a browser can show each script
+     * error in a dialog. An inline script checks each
+     * function of these files with typeof before the call. An event handler checks it too, or its element has the class
+     * pi-webauthn or pi-script, which keeps the element hidden until the script runs. The test reads the template, so it
+     * also covers each page state.
+     */
+    @Test
+    public void noInlineScriptFailsWithoutTheScriptFiles() throws Exception
+    {
+        String template = resourceText("/theme-resources/templates/privacyIDEA.ftl");
+        Set<String> functions = new TreeSet<>();
+        for (String file : List.of("pi-form.js", "pi-webauthn.js"))
+        {
+            Matcher definition = Pattern.compile("(?m)^\\s*(?:async\\s+)?function\\s+(\\w+)\\s*\\(")
+                                        .matcher(resourceText("/theme-resources/resources/js/" + file));
+            while (definition.find())
+            {
+                functions.add(definition.group(1));
+            }
+        }
+        assertTrue(functions.toString(), functions.contains("showScriptControls"));
+
+        List<String> unchecked = new ArrayList<>();
+        int calls = 0;
+        // Inline scripts: a script element without src
+        Matcher script = Pattern.compile("(?s)<script>(.*?)</script>").matcher(template);
+        while (script.find())
+        {
+            for (String name : functions)
+            {
+                Matcher call = Pattern.compile("(?<![\\w.])" + name + "\\s*\\(").matcher(script.group(1));
+                while (call.find())
+                {
+                    calls++;
+                    if (!script.group(1).contains("typeof " + name + " === \"function\""))
+                    {
+                        unchecked.add("script: " + name);
+                    }
+                }
+            }
+        }
+        // Event handlers, for example onclick and onsubmit
+        Matcher handler = Pattern.compile("\\son\\w+=\"([^\"]*)\"").matcher(template);
+        while (handler.find())
+        {
+            // The element of the handler starts at the last HTML tag before it. FreeMarker tags start with <# or </#.
+            Matcher tag = Pattern.compile("<[a-z]+\\b").matcher(template.substring(0, handler.start()));
+            int start = 0;
+            while (tag.find())
+            {
+                start = tag.start();
+            }
+            String element = template.substring(start, template.indexOf(">", handler.end()) + 1);
+            boolean hidden = Pattern.compile("class=\"[^\"]*\\bpi-(webauthn|script)\\b").matcher(element).find();
+            for (String name : functions)
+            {
+                if (Pattern.compile("(?<![\\w.])" + name + "\\s*\\(").matcher(handler.group(1)).find())
+                {
+                    calls++;
+                    if (!hidden && !handler.group(1).contains("typeof " + name))
+                    {
+                        unchecked.add("handler: " + element.replaceAll("\\s+", " "));
+                    }
+                }
+            }
+        }
+        // The patterns found the calls: ten in inline scripts, nine in event handlers
+        assertEquals(19, calls);
+        assertEquals(List.of(), unchecked);
+    }
+
+    private static String resourceText(String path) throws IOException
+    {
+        try (InputStream in = TemplateRenderTest.class.getResourceAsStream(path))
+        {
+            assertNotNull(path, in);
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     // The members of Keycloak's LocaleBean that the layout of keycloak.v2 reads
