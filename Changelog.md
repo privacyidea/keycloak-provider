@@ -6,8 +6,8 @@
     the settings "Remember Device" and "API Key", privacyIDEA 3.14 or later with a `remember_device` policy, and HTTPS.
     The provider offers it only after a check of the user's password in the same login. See the README for details.
 * Feature: The provider's own username form offers passkey autofill, with the setting "Enable Passkey Autofill".
-* Feature: The login page works without JavaScript, for example in an old browser that an app embeds. One-time
-    passwords, push, "Remember this device" and the cancel of an enrollment work. WebAuthn and passkeys need
+* Feature: The login page works without JavaScript, for example in an old browser that an app embeds. Push,
+    one-time passwords, "Remember this device" and the cancel of an enrollment work. Passkeys and WebAuthn need
     JavaScript. See "Client JavaScript requirements" in the README.
 * Feature: The setting "Hide Server Error Messages" shows "Authentication failed." instead of the messages of
     privacyIDEA, for example "wrong otp pin" (#261). It is off by default.
