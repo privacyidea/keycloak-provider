@@ -6,7 +6,7 @@
 #
 # To release the version 1.9.0:
 # 1. Set the version in pom.xml to 1.9.0.
-# 2. Rename the heading "### Unreleased" in Changelog.md to "### v1.9.0 - <date>".
+# 2. In Changelog.md, replace TBD in the heading "### v1.9.0 - TBD" with the date.
 # 3. Merge these changes. Then tag the merge commit with v1.9.0, and push the tag.
 
 name: Release
