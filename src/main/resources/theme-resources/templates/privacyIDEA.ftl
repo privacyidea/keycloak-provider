@@ -370,9 +370,13 @@
                 </div>
             </#if>
             <script>
-                // pi-form.js ran to the end: show the controls that need it
+                // pi-form.js ran to the end: show the controls that need it. Without pi-form.js, the page writes one
+                // error to the console. A browser without the console object gets no message.
                 if (typeof showScriptControls === "function") {
                     showScriptControls();
+                } else if (typeof console !== "undefined" && console.error) {
+                    console.error("privacyIDEA: pi-form.js did not load or did not run. The page works as a plain form, "
+                                  + "without WebAuthn, passkeys, the automatic submit and the automatic push check.");
                 }
                 // If none of the buttons of the "other login options" are shown, hide the whole div with the text
                 // This is easier than having a huge check for the div, as each button can have its own logic

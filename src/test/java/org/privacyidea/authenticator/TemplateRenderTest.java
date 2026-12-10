@@ -491,6 +491,10 @@ public class TemplateRenderTest
         // The patterns found the calls: ten in inline scripts, nine in event handlers
         assertEquals(19, calls);
         assertEquals(List.of(), unchecked);
+
+        // Without pi-form.js, the last script of the page writes one error to the console, so the cause shows
+        String page = render(new AuthenticationForm(new Configuration(Map.of())), null);
+        assertEquals(page, 1, page.split("privacyIDEA: pi-form.js did not load or did not run", -1).length - 1);
     }
 
     private static String resourceText(String path) throws IOException

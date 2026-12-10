@@ -4,8 +4,9 @@
 
 * Fix: A browser that cannot load or run `pi-form.js` gets no errors from the inline scripts of the login page. Before,
     each page had at least one `ReferenceError`. The Windows `WebBrowser` control, which some apps embed, shows each
-    script error in a dialog, unless the app turns this off. A browser that cannot parse `pi-form.js`, for example the
-    IE11 engine, still reports the syntax error of the file itself.
+    script error in a dialog, unless the app turns this off. Instead, the page writes one error to the browser console
+    that starts with "privacyIDEA: pi-form.js did not load or did not run". A browser that cannot parse `pi-form.js`,
+    for example the IE11 engine, also reports the syntax error of the file itself.
 * Feature: The setting "Hide Server Error Messages" makes the login page show "Authentication failed." in the
     language of the page instead of the message of privacyIDEA, for example "wrong otp pin", after a refused credential
     or an error answer (#261). Off by default. With "Enable Logging", the Keycloak log keeps the message of privacyIDEA.

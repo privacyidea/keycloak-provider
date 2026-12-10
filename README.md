@@ -100,6 +100,9 @@ in two cases:
 - JavaScript is on, but the script of the page cannot run to the end. An example is Internet Explorer 11, which
   cannot parse the script.
 
+If JavaScript is on but the browser cannot load or parse `pi-form.js`, the page writes one error to the browser
+console. It starts with "privacyIDEA: pi-form.js did not load or did not run".
+
 The script uses syntax up to ES2017, for example `async` functions. The legacy Microsoft Edge engine (EdgeHTML 18)
 supports this syntax. It has no `requestSubmit`, so the script sends the form with `submit()` there.
 
