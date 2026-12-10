@@ -839,6 +839,10 @@ public class PrivacyIDEAAuthenticatorTest
                 {"https://kc.example:8443/", "https://kc.example:8443", "https://kc.example:8443"},
                 {"https://kc.example/auth/", "https://kc.example", "https://kc.example"},
                 {"http://[::1]:8080/", "http://[::1]:8080", "http://[::1]:8080"},
+                // The browser writes an IPv6 address in its short form, also if the Keycloak URL has the long form
+                {"http://[0:0:0:0:0:0:0:1]:8080/", "http://[::1]:8080", "http://[::1]:8080"},
+                {"https://[2001:DB8:0:0:1:0:0:1]/", "https://[2001:db8::1:0:0:1]", "https://[2001:db8::1:0:0:1]"},
+                {"https://[::ffff:192.0.2.1]/", "https://[::ffff:c000:201]", "https://[::ffff:c000:201]"},
                 // Another host of the same domain, for example a page that an attacker controls
                 {"https://kc.example/", "https://evil.kc.example", null},
                 {"https://kc.example/", "https://kc.example.evil", null},
