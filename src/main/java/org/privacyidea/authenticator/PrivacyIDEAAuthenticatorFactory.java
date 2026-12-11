@@ -177,8 +177,9 @@ public class PrivacyIDEAAuthenticatorFactory implements org.keycloak.authenticat
         disablePasskeyLogin.setDefaultValue(false);
         disablePasskeyLogin.setName(Const.CONFIG_DISABLE_PASSKEY_LOGIN);
         disablePasskeyLogin.setLabel("Disable Passkey Login");
-        disablePasskeyLogin.setHelpText("Disable the passkey login button, removing the option to log in with passkeys. " +
-                                        "NOTE: If this is enabled, the 'Passkey Only' option will be ignored.");
+        disablePasskeyLogin.setHelpText("Hide the 'Sign in with Passkey' buttons and the passkey autofill. A passkey " +
+                                        "challenge that privacyIDEA sends, for example after the password, still has its " +
+                                        "button. NOTE: If this is enabled, the 'Passkey Only' option will be ignored.");
         configProperties.add(disablePasskeyLogin);
 
         ProviderConfigProperty passkeyMediation = new ProviderConfigProperty();

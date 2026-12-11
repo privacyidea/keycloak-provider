@@ -35,14 +35,22 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.Test;
+import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.sessions.AuthenticationSessionModel;
+import org.privacyidea.IPILogger;
+import org.privacyidea.JSONParser;
+import org.privacyidea.PrivacyIDEA;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Renders the login template privacyIDEA.ftl as Keycloak does (FreeMarker with HTML output format) and checks which parts
@@ -306,6 +314,17 @@ public class TemplateRenderTest
             f.setWebAuthnSignRequest("SIGNREQ");
         };
         Consumer<AuthenticationForm> otpOnly = f -> f.setMode(Mode.OTP);
+        Consumer<AuthenticationForm> pushWithPasskey = f ->
+        {
+            PUSH.accept(f);
+            f.setPasskeyChallenge("{\"challenge\":\"abc\"}");
+        };
+        Consumer<AuthenticationForm> webAuthnWithPasskeyAndPush = f ->
+        {
+            WEBAUTHN.accept(f);
+            f.setPasskeyChallenge("{\"challenge\":\"abc\"}");
+            f.setPushAvailable(true);
+        };
         Object[][] table = {
                 {"first step", firstStep, null},
                 {"push", PUSH, null},
@@ -318,6 +337,8 @@ public class TemplateRenderTest
                 {"OTP only", otpOnly, null},
                 {"OTP with passkey", otpWithPasskey, null},
                 {"OTP with WebAuthn", otpWithWebAuthn, null},
+                {"push with passkey", pushWithPasskey, null},
+                {"WebAuthn with passkey and push", webAuthnWithPasskeyAndPush, null},
                 {"poll in browser", POLL_IN_BROWSER_PAGE, null},
                 {"passkey", PASSKEY, null},
                 {"passkey only", PASSKEY_ONLY, null},
@@ -382,6 +403,191 @@ public class TemplateRenderTest
                 String box = page.substring(options, page.indexOf("showScriptControls();"));
                 String boxTag = box.substring(0, box.indexOf('>'));
                 assertEquals(name, !box.contains("type=\"submit\""), boxTag.contains("pi-script"));
+            }
+        }
+    }
+
+    // Challenges of privacyIDEA, as the answer to the password has them in multi_challenge
+    private static final String OTP_CHALLENGE = "{\"client_mode\":\"interactive\",\"message\":\"Enter the OTP\","
+                                                + "\"serial\":\"OATH1\",\"transaction_id\":\"T1\",\"type\":\"hotp\"}";
+    private static final String PASSKEY_CHALLENGE = "{\"challenge\":\"CH\",\"client_mode\":\"webauthn\",\"message\":\"Use the "
+                                                    + "passkey\",\"rpId\":\"example.com\",\"serial\":\"PIPK1\","
+                                                    + "\"transaction_id\":\"T1\",\"type\":\"passkey\","
+                                                    + "\"userVerification\":\"discouraged\"}";
+    private static final String PUSH_CHALLENGE = "{\"client_mode\":\"poll\",\"message\":\"Confirm on the phone\","
+                                                 + "\"serial\":\"PIPU1\",\"transaction_id\":\"T1\",\"type\":\"push\"}";
+    private static final String WEBAUTHN_CHALLENGE = "{\"attributes\":{\"webAuthnSignRequest\":{\"challenge\":\"W\","
+                                                     + "\"allowCredentials\":[{\"id\":\"C\",\"type\":\"public-key\"}],"
+                                                     + "\"rpId\":\"example.com\"}},\"client_mode\":\"webauthn\","
+                                                     + "\"message\":\"Use the key\",\"serial\":\"WAN1\","
+                                                     + "\"transaction_id\":\"T1\",\"type\":\"webauthn\"}";
+    private static final String OTP_FIELD = "id=\"otp\"";
+    private static final String OTHER_OPTIONS = "id=\"alternateToken\"";
+    private static final String OTP_BUTTON = "id=\"otpButton\"";
+    private static final String PUSH_BUTTON = "id=\"pushButton\"";
+    // The passkey button of the other login options, which asks privacyIDEA for a new passkey challenge
+    private static final String PASSKEY_START_BUTTON = "id=\"passkeyInitiateButton\"";
+    private static final String WEBAUTHN_BUTTON = "id=\"webAuthnButton\"";
+    // The WebAuthn button of a page without the other login options
+    private static final String WEBAUTHN_START_BUTTON = "id=\"webAuthnStartButton\"";
+    // The script that starts WebAuthn has a semicolon, the buttons have none
+    private static final String WEBAUTHN_AUTO_START = "', 'webauthn');";
+
+    private static Configuration configuration(boolean pollInBrowser, boolean passkeyLoginDisabled)
+    {
+        return new Configuration(Map.of(Const.CONFIG_SERVER, "https://pi.example",
+                                        Const.CONFIG_POLL_IN_BROWSER, Boolean.toString(pollInBrowser),
+                                        Const.CONFIG_POLL_IN_BROWSER_URL, "https://poll.example.com",
+                                        Const.CONFIG_DISABLE_PASSKEY_LOGIN, Boolean.toString(passkeyLoginDisabled)));
+    }
+
+    /**
+     * The page that the provider makes from an answer of privacyIDEA to the password of the user, as Util.evaluateResponse
+     * makes it in the login
+     */
+    private static AuthenticationForm pageOfAnswer(boolean pollInBrowser, String preferredClientMode, String... challenges)
+    {
+        return pageOfAnswer(configuration(pollInBrowser, false), preferredClientMode, challenges);
+    }
+
+    private static AuthenticationForm pageOfAnswer(Configuration config, String preferredClientMode, String... challenges)
+    {
+        String answer = "{\"detail\":{\"multi_challenge\":[" + String.join(",", challenges) + "],"
+                        + "\"preferred_client_mode\":\"" + preferredClientMode + "\",\"transaction_id\":\"T1\"},"
+                        + "\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"authentication\":\"CHALLENGE\",\"status\":true,"
+                        + "\"value\":false},\"version\":\"privacyIDEA 3.14\"}";
+        AuthenticationFlowContext context = mock(AuthenticationFlowContext.class);
+        when(context.getAuthenticationSession()).thenReturn(mock(AuthenticationSessionModel.class));
+        AuthenticationForm form = new AuthenticationForm(config);
+        form.setMode(Mode.USERNAMEPASSWORD);
+        return new Util(mock(IPILogger.class)).evaluateResponse(new JSONParser(mock(PrivacyIDEA.class)).parsePIResponse(answer),
+                                                                context, form, config);
+    }
+
+    @Test
+    public void thePageOffersEachChallengeOfTheAnswer()
+    {
+        // Standard push polls only on the push page, and the push button opens it. So each page with a push that is not
+        // the push page has the push button. A passkey challenge has its own button, and a page with the OTP field has no
+        // OTP button. name, page, expected parts of the page
+        Supplier<AuthenticationForm> pushPageWithPasskey = () ->
+        {
+            // A click on the push button, as PrivacyIDEAAuthenticator.action answers it
+            AuthenticationForm f = pageOfAnswer(false, "webauthn", OTP_CHALLENGE, PASSKEY_CHALLENGE, PUSH_CHALLENGE);
+            f.setMode(Mode.PUSH);
+            f.setErrorMessage(Const.MSG_PUSH_NOT_VERIFIED);
+            return f;
+        };
+        Supplier<AuthenticationForm> passkeyPageOfTheFirstStep = () ->
+        {
+            // A click on the passkey button of the first form, as PrivacyIDEAAuthenticator.action answers it
+            AuthenticationForm f = new AuthenticationForm(new Configuration(Map.of()));
+            f.setMode(Mode.PASSKEY);
+            f.setPasskeyChallenge("{\"challenge\":\"abc\"}");
+            f.setDialogRequested(true);
+            return f;
+        };
+        Supplier<AuthenticationForm> passkeyPageOfTheSecondStep = () ->
+        {
+            // A click on the passkey button of the other login options
+            AuthenticationForm f = pageOfAnswer(false, "interactive", OTP_CHALLENGE, PUSH_CHALLENGE);
+            f.setMode(Mode.PASSKEY);
+            f.setPasskeyChallenge("{\"challenge\":\"abc\"}");
+            f.setDialogRequested(true);
+            return f;
+        };
+        Supplier<AuthenticationForm> webAuthnPageWithPasskey = () ->
+        {
+            // A click on the WebAuthn button of the push page, as PrivacyIDEAAuthenticator.action answers it
+            AuthenticationForm f = pageOfAnswer(false, "poll", OTP_CHALLENGE, PASSKEY_CHALLENGE, WEBAUTHN_CHALLENGE,
+                                                PUSH_CHALLENGE);
+            f.setMode(Mode.WEBAUTHN);
+            f.setDialogRequested(true);
+            return f;
+        };
+        Supplier<AuthenticationForm> firstStep = () ->
+        {
+            AuthenticationForm f = new AuthenticationForm(configuration(false, false));
+            f.setMode(Mode.USERNAMEPASSWORD);
+            return f;
+        };
+        Supplier<AuthenticationForm> firstStepWithoutPasskeyLogin = () ->
+        {
+            AuthenticationForm f = new AuthenticationForm(configuration(false, true));
+            f.setMode(Mode.USERNAMEPASSWORD);
+            return f;
+        };
+        Supplier<AuthenticationForm> webAuthnOfAnEnrollment = () ->
+        {
+            AuthenticationForm f = new AuthenticationForm(new Configuration(Map.of()));
+            f.setChallengesTriggered(true);
+            WEBAUTHN.accept(f);
+            f.setEnrollViaMultichallenge(true);
+            return f;
+        };
+        Object[][] table = {
+                {"OTP, passkey and push, passkey preferred", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "webauthn", OTP_CHALLENGE, PASSKEY_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, PUSH_BUTTON)},
+                {"OTP, passkey and push, passkey preferred, Poll in Browser", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(true, "webauthn", OTP_CHALLENGE, PASSKEY_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, PUSH_BUTTON, POLL_IN_BROWSER)},
+                // The push page does not start the passkey dialog, because the passkey changes the mode of the page
+                {"OTP, passkey and push, push preferred", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "poll", OTP_CHALLENGE, PASSKEY_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(RELOAD, PUSH_CONFIRM, PASSKEY_BUTTON, OTHER_OPTIONS, OTP_BUTTON)},
+                {"OTP, passkey and push, push preferred, Poll in Browser", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(true, "poll", OTP_CHALLENGE, PASSKEY_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, PUSH_BUTTON, POLL_IN_BROWSER)},
+                {"OTP and passkey, passkey preferred", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "webauthn", OTP_CHALLENGE, PASSKEY_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON)},
+                // The passkey has precedence: only the passkey dialog starts by itself, and a button starts WebAuthn
+                {"OTP, passkey, WebAuthn and push, passkey preferred", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "webauthn", OTP_CHALLENGE, PASSKEY_CHALLENGE, WEBAUTHN_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, PUSH_BUTTON, WEBAUTHN_BUTTON)},
+                {"passkey and WebAuthn", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "webauthn", PASSKEY_CHALLENGE, WEBAUTHN_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, WEBAUTHN_BUTTON)},
+                // The user chose WebAuthn on the push page, so WebAuthn starts and the passkey waits for its button
+                {"WebAuthn page with passkey after a click", webAuthnPageWithPasskey,
+                 Set.of(OTP_FIELD, SIGN_IN, WEBAUTHN_AUTO_START, PASSKEY_BUTTON, OTHER_OPTIONS, PUSH_BUTTON, WEBAUTHN_BUTTON)},
+                {"OTP, WebAuthn and push, WebAuthn preferred", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "webauthn", OTP_CHALLENGE, WEBAUTHN_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, WEBAUTHN_AUTO_START, OTHER_OPTIONS, PASSKEY_START_BUTTON, PUSH_BUTTON,
+                        WEBAUTHN_BUTTON)},
+                // "Disable Passkey Login" hides the passkey buttons that ask privacyIDEA for a passkey challenge. A passkey
+                // challenge of the answer keeps its button.
+                {"OTP, passkey and push, Disable Passkey Login", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(configuration(false, true), "webauthn", OTP_CHALLENGE, PASSKEY_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, PUSH_BUTTON)},
+                {"OTP and push, Disable Passkey Login", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(configuration(false, true), "interactive", OTP_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, OTHER_OPTIONS, PUSH_BUTTON)},
+                {"first step", firstStep, Set.of(SIGN_IN, PASSKEY_START_BUTTON)},
+                {"first step, Disable Passkey Login", firstStepWithoutPasskeyLogin, Set.of(SIGN_IN)},
+                {"OTP and push, OTP preferred", (Supplier<AuthenticationForm>) () ->
+                        pageOfAnswer(false, "interactive", OTP_CHALLENGE, PUSH_CHALLENGE),
+                 Set.of(OTP_FIELD, SIGN_IN, OTHER_OPTIONS, PASSKEY_START_BUTTON, PUSH_BUTTON)},
+                {"push page with passkey after a click", pushPageWithPasskey,
+                 Set.of(RELOAD, PUSH_CONFIRM, PASSKEY_BUTTON, OTHER_OPTIONS, OTP_BUTTON)},
+                // The login has no user yet, so a mode button would start the login again
+                {"passkey page of the first step", passkeyPageOfTheFirstStep, Set.of(PASSKEY_STARTS, PASSKEY_BUTTON)},
+                {"passkey page of the second step", passkeyPageOfTheSecondStep,
+                 Set.of(PASSKEY_STARTS, PASSKEY_BUTTON, OTHER_OPTIONS, OTP_BUTTON, PUSH_BUTTON)},
+                {"WebAuthn of an enrollment", webAuthnOfAnEnrollment,
+                 Set.of(OTP_FIELD, SIGN_IN, WEBAUTHN_STARTS, WEBAUTHN_AUTO_START, WEBAUTHN_START_BUTTON)},
+        };
+        List<String> markers = List.of(OTP_FIELD, SIGN_IN, RELOAD, PUSH_CONFIRM, POLL_IN_BROWSER, PASSKEY_STARTS, PASSKEY_BUTTON,
+                                       OTHER_OPTIONS, OTP_BUTTON, PUSH_BUTTON, PASSKEY_START_BUTTON, WEBAUTHN_BUTTON,
+                                       WEBAUTHN_START_BUTTON, WEBAUTHN_AUTO_START);
+        for (Object[] row : table)
+        {
+            //noinspection unchecked
+            String page = render(((Supplier<AuthenticationForm>) row[1]).get(), null);
+            for (String marker : markers)
+            {
+                assertEquals(row[0] + ", " + marker, ((Set<?>) row[2]).contains(marker), page.contains(marker));
             }
         }
     }
