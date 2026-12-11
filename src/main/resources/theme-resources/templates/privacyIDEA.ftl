@@ -60,6 +60,24 @@
                  && !(authenticationForm.passkeyRegistration?has_content)>
         <#assign otpButtonShown = authenticationForm.otpAvailable && !otpInputShown>
         <#assign pushButtonShown = authenticationForm.pushAvailable && authenticationForm.mode != "push">
+        <#-- On a page with a passkey challenge, the retry button of the passkey starts the passkey login. So the other
+             login options do not show the passkey button there. -->
+        <#assign passkeyButtonShown = !authenticationForm.disablePasskeyLogin && !authenticationForm.passkeyChallenge?has_content>
+        <#-- The other login options show a button for each challenge that the page does not show itself. A page with a
+             passkey challenge shows them only after privacyIDEA answered a check of the user with challenges. A passkey
+             page of the first step has no user, so a mode button there starts the login again. -->
+        <#assign otherOptionsShown = !authenticationForm.firstStep && authenticationForm.mode != "passkeyonly"
+                 && !authenticationForm.passkeyRegistration?has_content && !authenticationForm.enrollViaMultichallenge
+                 && (!authenticationForm.passkeyChallenge?has_content || authenticationForm.challengesTriggered)
+                 && (passkeyButtonShown || otpButtonShown || pushButtonShown || authenticationForm.webAuthnSignRequest?has_content)>
+        <#-- A page starts at most one dialog by itself, and the passkey has precedence over WebAuthn. Only a click on the
+             WebAuthn button of a push page opens a WebAuthn page with a click (dialogRequested), and that page starts
+             WebAuthn. A push page starts no dialog, because the passkey and WebAuthn functions change its mode. -->
+        <#assign webAuthnStarts = authenticationForm.mode == "webauthn" && authenticationForm.webAuthnSignRequest?has_content
+                 && dialogAutoStart && !noDialogStart
+                 && (!authenticationForm.passkeyChallenge?has_content || authenticationForm.dialogRequested)>
+        <#assign passkeyStarts = authenticationForm.passkeyChallenge?has_content && dialogAutoStart && !noDialogStart
+                 && authenticationForm.mode != "push" && !webAuthnStarts>
         <#-- The form sends the result of the script with every submit, also after a click of a submit button. Without the
              script, the field stays empty, and the server reads it as a result without data. With the script, the page
              sends the form only once. -->
@@ -234,10 +252,11 @@
             <!-- Readonly authenticationForm is also passed back to preserve the state -->
             <input id="authenticationForm" name="authenticationForm" value="${authenticationForm!""}" type="hidden">
 
-            <!-- Passkey login feature toggle -->
-            <#if !authenticationForm.disablePasskeyLogin>
+            <!-- "Disable Passkey Login" hides the buttons that start a passkey login, and the autofill. A passkey challenge
+                 that privacyIDEA sent, for example after the password, always has its button. -->
                 <!-- Passkey Button: Initiate passkey login by getting a challenge -->
-            <#if !authenticationForm.passkeyRegistration?has_content && authenticationForm.firstStep>
+            <#if !authenticationForm.disablePasskeyLogin && !authenticationForm.passkeyRegistration?has_content
+                 && authenticationForm.firstStep>
                 <div class="${properties.kcFormGroupClass!} pi-webauthn">
                     <input class="pf-v5-c-button pf-m-block pi-webauthn" type="button"
                            name="passkeyInitiateButton" id="passkeyInitiateButton" onclick="requestPasskeyLogin()"
@@ -250,7 +269,7 @@
             <#if authenticationForm.passkeyChallenge?has_content>
 
             <input class="pf-v5-c-button pf-m-primary pf-m-block pi-webauthn" id="retryPasskeyAuthentication"
-                   value="${dialogAutoStart?then(msg('privacyidea.passkeyRetryButton'), msg('privacyidea.passkeyInitiateButton'))}"
+                   value="${(dialogAutoStart && authenticationForm.mode != "push" && !webAuthnStarts)?then(msg('privacyidea.passkeyRetryButton'), msg('privacyidea.passkeyInitiateButton'))}"
                    name="retryPasskeyAuthentication" type="button"
                    onclick="passkeyAuthentication('${authenticationForm.passkeyChallenge}', '${authenticationForm.mode}')"/>
             <input class="pf-v5-c-button pf-m-block pi-script" id="resetAuthentication"
@@ -258,7 +277,7 @@
                    onclick="authenticationReset()"/>
             </#if>
                 <!-- Only trigger passkey authentication automatically if there has been no error before -->
-            <#if authenticationForm.passkeyChallenge?has_content && !noDialogStart && dialogAutoStart>
+            <#if passkeyStarts>
                 <script>
                     if (typeof passkeyAuthentication === "function") {
                         passkeyAuthentication("${authenticationForm.passkeyChallenge}", "${authenticationForm.mode}");
@@ -267,14 +286,13 @@
             </#if>
                 <!-- Passkey autofill (conditional mediation) on the first form: the browser offers the passkeys
                      in the autofill of the username field -->
-            <#if authenticationForm.passkeyMediationChallenge?has_content>
+            <#if !authenticationForm.disablePasskeyLogin && authenticationForm.passkeyMediationChallenge?has_content>
                 <script>
                     if (typeof startPasskeyMediation === "function") {
                         startPasskeyMediation("${authenticationForm.passkeyMediationChallenge}");
                     }
                 </script>
             </#if>
-            </#if> <!-- ENDIF PASSKEY DISABLED -->
             <!-- END OF PASSKEY -->
 
             <!-- AUTO SUBMIT -->
@@ -302,15 +320,14 @@
             </#if>
             <!-- WEBAUTHN: a page with an error does not start the dialog by itself. A button starts it. -->
             <#if authenticationForm.mode = "webauthn" && authenticationForm.webAuthnSignRequest?has_content>
-                <#if dialogAutoStart && !noDialogStart>
+                <#if webAuthnStarts>
                 <script>
                     if (typeof webAuthnAuthentication === "function") {
                         webAuthnAuthentication('${authenticationForm.webAuthnSignRequest}', '${authenticationForm.mode}');
                     }
                 </script>
                 </#if>
-                <#if authenticationForm.passkeyChallenge?has_content || authenticationForm.passkeyRegistration?has_content
-                     || authenticationForm.enrollViaMultichallenge>
+                <#if !otherOptionsShown>
                 <#-- The other login options with their WebAuthn button do not show on this page. This button starts
                      WebAuthn after the remember device box, after a cancel, or after a passkey dialog -->
                 <input class="pf-v5-c-button pf-m-block pi-webauthn" id="webAuthnStartButton" type="button"
@@ -336,13 +353,11 @@
             </#if>
 
             <!-- OTHER LOGIN OPTIONS DIV -->
-            <#if !authenticationForm.firstStep && !authenticationForm.passkeyChallenge?has_content && authenticationForm.mode != "passkeyonly"
-            && !authenticationForm.passkeyRegistration?has_content && !authenticationForm.enrollViaMultichallenge>
+            <#if otherOptionsShown>
                 <div id="alternateToken" class="${properties.kcFormButtonsClass!}<#if !otpButtonShown && !pushButtonShown> pi-script</#if>">
                     <h3 id="alternateTokenHeader">${msg('privacyidea.alternateLoginOptions')}</h3>
                     <!-- Passkey Button: Initiate passkey login by getting a challenge -->
-                    <#if !authenticationForm.disablePasskeyLogin && !authenticationForm.passkeyRegistration?has_content
-                    && !authenticationForm.firstStep>
+                    <#if passkeyButtonShown>
                         <div class="${properties.kcFormGroupClass!} pi-webauthn">
                             <input class="pf-v5-c-button pf-m-block pi-webauthn" type="button"
                                    name="passkeyInitiateButton" id="passkeyInitiateButton"

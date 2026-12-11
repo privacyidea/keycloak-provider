@@ -53,6 +53,12 @@
     reloads or polls without end. If privacyIDEA refuses an accepted push, the page changes to the OTP form.
 * Fix: A page with an error no longer starts a passkey login, a WebAuthn login or a passkey registration by itself.
     A button starts them, and a page with a passkey challenge always has this button.
+* Fix: A page with a passkey challenge shows the other login options, for example "Push". Before, a push next to a
+    passkey challenge worked only with Poll in Browser. A push page no longer starts the passkey login by itself.
+* Fix: A page with a passkey and a WebAuthn challenge starts only the passkey dialog by itself. The WebAuthn button
+    starts WebAuthn.
+* Change: "Disable Passkey Login" hides only the "Sign in with Passkey" buttons and the passkey autofill. A passkey
+    challenge that privacyIDEA sends, for example after the password, has its button.
 * Fix: "Cancel enrollment" sends the transaction of the enrollment. Each page of an enrollment has its link. With Poll
     in Browser, a push enrollment of privacyIDEA 3.11 shows the QR code.
 * Fix: A reload of the page, or a run of the step again, shows the push, the enrollment and the challenges of the
