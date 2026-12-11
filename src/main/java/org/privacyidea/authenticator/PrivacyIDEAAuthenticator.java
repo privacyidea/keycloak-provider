@@ -100,6 +100,7 @@ import static org.privacyidea.authenticator.Const.NOTE_OTP_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_REGISTRATION_SERIAL;
 import static org.privacyidea.authenticator.Const.NOTE_PASSKEY_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PASSWORD_CHECKED;
+import static org.privacyidea.authenticator.Const.NOTE_USER_FROM_UNVERIFIED_TOKEN;
 import static org.privacyidea.authenticator.Const.NOTE_PREVIOUS_RESPONSE;
 import static org.privacyidea.authenticator.Const.NOTE_ENROLLMENT_TRANSACTION_ID;
 import static org.privacyidea.authenticator.Const.NOTE_PUSH_TRANSACTION_ID;
@@ -342,8 +343,15 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         }
         else
         {
-            // Check if the current user is member of an included or excluded group
+            // Check if the current user is member of an included or excluded group. A user that only an unverified
+            // id_token_hint selected never skips the second factor: anybody can make such a token.
             boolean noMFAbyGroup = util.checkMFAExcludedByGroup(config, user);
+            if (noMFAbyGroup && user.getId().equals(authenticationSession.getAuthNote(NOTE_USER_FROM_UNVERIFIED_TOKEN)))
+            {
+                log("The group settings let user " + user.getUsername() + " skip the second factor, but only an unverified "
+                    + "id_token_hint selected the user. The second factor is required.");
+                noMFAbyGroup = false;
+            }
             if (noMFAbyGroup)
             {
                 succeed(context, false);
@@ -545,6 +553,11 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     }
                     else
                     {
+                        if (context.getUser() == null && config.isIdTokenHintVerificationDisabled())
+                        {
+                            // Only this token names the user, and nobody verified it
+                            context.getAuthenticationSession().setAuthNote(NOTE_USER_FROM_UNVERIFIED_TOKEN, userModel.getId());
+                        }
                         context.clearUser();
                         context.setUser(userModel);
                     }
@@ -623,12 +636,29 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             startStepAgain(context, "The form changes to a mode that this version does not know: " + t);
             return;
         }
-        // The origin goes into the Origin header of the request to privacyIDEA. The java-client throws for a character
-        // that a header does not allow, so such an origin is treated as a missing one.
-        if (piFormResult.origin != null && !Util.isValidHeaderValue(piFormResult.origin))
+        // privacyIDEA checks the signed origin of a passkey or WebAuthn answer against the origin that the request names.
+        // The request names the origin of the Keycloak URL, never the origin that the page sent. So an answer that the
+        // browser made for another page fails, for example for a page on another host of the same domain. A page with
+        // another origin is no page of this Keycloak, so its origin counts as missing, and nothing goes to privacyIDEA.
+        if (piFormResult.origin != null)
         {
-            logger.error("The browser sent an origin with a character that a header does not allow. It is ignored.");
-            piFormResult.origin = null;
+            String keycloakOrigin = Util.origin(context.getUriInfo() == null ? null : context.getUriInfo().getBaseUri());
+            if (!Util.isValidHeaderValue(piFormResult.origin))
+            {
+                logger.error("The browser sent an origin with a character that a header does not allow. It is ignored.");
+                piFormResult.origin = null;
+            }
+            else if (keycloakOrigin == null || !keycloakOrigin.equals(Util.originOfText(piFormResult.origin)))
+            {
+                logger.error("The page has the origin '" + piFormResult.origin + "', but the URL of Keycloak has the origin '"
+                             + keycloakOrigin + "'. The origin of the page is ignored. Make sure that the hostname "
+                             + "configuration of Keycloak names the URL that the browser uses.");
+                piFormResult.origin = null;
+            }
+            else
+            {
+                piFormResult.origin = keycloakOrigin;
+            }
         }
         // AuthenticationForm
         if (!formData.containsKey(AUTH_FORM))
@@ -878,10 +908,19 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
             String serial = authenticationSession.getAuthNote(NOTE_PASSKEY_REGISTRATION_SERIAL);
             String transactionId = authenticationSession.getAuthNote(NOTE_PASSKEY_TRANSACTION_ID);
 
-            PIResponse passkeyResponse = privacyIDEA.validateCheckCompletePasskeyRegistration(transactionId, serial,
-                                                                                              context.getUser().getUsername(),
-                                                                                              piFormResult.passkeyRegistrationResponse,
-                                                                                              piFormResult.origin, headers);
+            PIResponse passkeyResponse = null;
+            if (StringUtil.isBlank(piFormResult.origin))
+            {
+                // privacyIDEA needs the origin to check the registration, so nothing goes to privacyIDEA
+                logger.error("Origin is missing for the passkey registration!");
+            }
+            else
+            {
+                passkeyResponse = privacyIDEA.validateCheckCompletePasskeyRegistration(transactionId, serial,
+                                                                                    context.getUser().getUsername(),
+                                                                                    piFormResult.passkeyRegistrationResponse,
+                                                                                    piFormResult.origin, headers);
+            }
             if (passkeyResponse != null && passkeyResponse.value)
             {
                 // A new passkey is no check of a credential that the user had before

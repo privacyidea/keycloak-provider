@@ -1,6 +1,9 @@
 package org.privacyidea.authenticator;
 
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -123,6 +126,137 @@ public class Util
     static boolean isValidHeaderValue(String value)
     {
         return value != null && value.chars().allMatch(c -> c == '\t' || (c >= 0x20 && c <= 0x7e));
+    }
+
+    /**
+     * @return the origin of the URI as a browser writes it: the scheme and the host in lower case, an IPv6 address in its
+     * short form, and the port only if it is not the default port of the scheme. Null if the URI is not an http or https
+     * URI with a host.
+     */
+    static String origin(URI uri)
+    {
+        if (uri == null || uri.getScheme() == null || uri.getHost() == null)
+        {
+            return null;
+        }
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!scheme.equals("https") && !scheme.equals("http"))
+        {
+            return null;
+        }
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (host.startsWith("["))
+        {
+            host = ipv6Host(host);
+            if (host == null)
+            {
+                return null;
+            }
+        }
+        int port = uri.getPort();
+        boolean defaultPort = port == -1 || (scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80);
+        return scheme + "://" + host + (defaultPort ? "" : ":" + port);
+    }
+
+    /**
+     * Writes an IPv6 address as the URL standard of the browsers does (WHATWG URL, "IPv6 serializer"). The first longest
+     * run of at least two zero parts becomes "::", and each part is in lower case hex without leading zeros. An address
+     * with an IPv4 part, for example ::ffff:192.0.2.1, gets hex parts too.
+     *
+     * @param bracketed the host of a URI, for example "[0:0:0:0:0:0:0:1]"
+     * @return the host as a browser writes it, for example "[::1]". Null if the text is no IPv6 address, or if it has a
+     * zone, which a URL of a browser cannot have.
+     */
+    static String ipv6Host(String bracketed)
+    {
+        if (bracketed.length() < 3 || !bracketed.startsWith("[") || !bracketed.endsWith("]"))
+        {
+            return null;
+        }
+        String address = bracketed.substring(1, bracketed.length() - 1);
+        // Only the characters of an IPv6 address, and the brackets below, so that Java parses it and never asks DNS
+        if (!address.chars().allMatch(c -> Character.digit(c, 16) >= 0 || c == ':' || c == '.'))
+        {
+            return null;
+        }
+        byte[] bytes;
+        try
+        {
+            bytes = InetAddress.getByName("[" + address + "]").getAddress();
+        }
+        catch (UnknownHostException e)
+        {
+            return null;
+        }
+        if (bytes.length == 4)
+        {
+            // Java gives an IPv4-mapped address, ::ffff:a.b.c.d, as an IPv4 address
+            byte[] mapped = new byte[16];
+            mapped[10] = (byte) 0xff;
+            mapped[11] = (byte) 0xff;
+            System.arraycopy(bytes, 0, mapped, 12, 4);
+            bytes = mapped;
+        }
+        int[] parts = new int[8];
+        for (int i = 0; i < 8; i++)
+        {
+            parts[i] = ((bytes[2 * i] & 0xff) << 8) | (bytes[2 * i + 1] & 0xff);
+        }
+        int compress = -1;
+        int longest = 1;
+        for (int i = 0; i < 8; )
+        {
+            int end = i;
+            while (end < 8 && parts[end] == 0)
+            {
+                end++;
+            }
+            if (end - i > longest)
+            {
+                longest = end - i;
+                compress = i;
+            }
+            i = Math.max(end, i + 1);
+        }
+        StringBuilder host = new StringBuilder("[");
+        for (int i = 0; i < 8; i++)
+        {
+            if (i == compress)
+            {
+                host.append(i == 0 ? "::" : ":");
+                i += longest - 1;
+                continue;
+            }
+            host.append(Integer.toHexString(parts[i]));
+            if (i < 7)
+            {
+                host.append(':');
+            }
+        }
+        return host.append(']').toString();
+    }
+
+    /**
+     * @param text the origin that the page sent, for example "https://sso.example.com"
+     * @return the origin as {@link #origin(URI)} writes it. Null if the text is no origin, for example a URL with a path.
+     */
+    static String originOfText(String text)
+    {
+        if (text == null)
+        {
+            return null;
+        }
+        try
+        {
+            URI uri = new URI(text);
+            boolean onlyOrigin = uri.getRawUserInfo() == null && uri.getRawQuery() == null && uri.getRawFragment() == null
+                                 && (uri.getRawPath() == null || uri.getRawPath().isEmpty());
+            return onlyOrigin ? origin(uri) : null;
+        }
+        catch (URISyntaxException e)
+        {
+            return null;
+        }
     }
 
     /**

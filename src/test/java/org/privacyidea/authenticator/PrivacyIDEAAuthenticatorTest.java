@@ -24,6 +24,7 @@ import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.RuntimeDelegate;
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -50,6 +52,7 @@ import org.keycloak.http.HttpResponse;
 import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.AuthenticatorConfigModel;
 import org.keycloak.models.Constants;
+import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakContext;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.ModelDuplicateException;
@@ -96,6 +99,7 @@ import static org.mockito.Mockito.description;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -564,6 +568,94 @@ public class PrivacyIDEAAuthenticatorTest
     }
 
     @Test
+    public void groupSettingsNeverLetAUserOfAnUnverifiedTokenSkipTheSecondFactor()
+    {
+        // The rule: the group settings let a user skip the second factor only if the user did not come from an
+        // id_token_hint that nobody verified. Anybody can make such a token for any user.
+        // verification of EntraID tokens off, rd-user in the excluded group, an earlier step authenticated rd-user,
+        // Keycloak runs the step again in the same login, expected skip of the second factor
+        Object[][] table = {
+                {true, true, false, false, false},
+                {true, true, false, true, false},
+                {false, true, false, false, true},
+                // The earlier step checked rd-user, and the token names the same user
+                {true, true, true, false, true},
+                {true, false, false, false, false},
+                {false, false, false, false, false},
+        };
+        for (Object[] row : table)
+        {
+            setup();
+            String message = Arrays.toString(row);
+            boolean verificationOff = (boolean) row[0];
+            Map<String, String> config = new HashMap<>();
+            config.put(Const.CONFIG_EXCLUDED_GROUPS, "no-mfa");
+            if (verificationOff)
+            {
+                config.put(Const.CONFIG_DISABLE_ID_TOKEN_HINT_VERIFICATION, "true");
+            }
+            PrivacyIDEA privacyIDEA = mockRealm(config, true);
+            if (!verificationOff)
+            {
+                // A token that the verification accepts
+                setVerifier(mock(EntraIdTokenHintVerifier.class));
+            }
+            GroupModel group = mock(GroupModel.class);
+            when(group.getName()).thenReturn((boolean) row[1] ? "no-mfa" : "staff");
+            when(rdUser.getGroupsStream()).thenAnswer(invocation -> Stream.of(group));
+            Map<String, String> notes = new HashMap<>();
+            doAnswer(invocation -> notes.put(invocation.getArgument(0), invocation.getArgument(1)))
+                    .when(authenticationSession).setAuthNote(anyString(), anyString());
+            when(authenticationSession.getAuthNote(anyString())).thenAnswer(invocation -> notes.get(invocation.getArgument(0)));
+            openIdPost(ENTRAID_ISSUER, "rd-user");
+            currentUser = (boolean) row[2] ? rdUser : null;
+
+            authenticator.authenticate(context);
+            if ((boolean) row[3])
+            {
+                // A reload: the request has no token, and the login keeps its user
+                postForm(new MultivaluedHashMap<>());
+                authenticator.authenticate(context);
+            }
+
+            assertSame(message, rdUser, currentUser);
+            assertEquals(message, verificationOff && !(boolean) row[2] ? RD_USER_ID : null,
+                         notes.get(Const.NOTE_USER_FROM_UNVERIFIED_TOKEN));
+            long successes = mockingDetails(context).getInvocations().stream()
+                                                    .filter(invocation -> invocation.getMethod().getName().equals("success"))
+                                                    .count();
+            assertEquals(message, (boolean) row[4] ? 1 : 0, successes);
+            if ((boolean) row[4])
+            {
+                verify(context, never().description(message)).challenge(any());
+            }
+            else
+            {
+                verify(context, times((boolean) row[3] ? 2 : 1).description(message)).challenge(any());
+                assertEquals(message, Mode.OTP, shownForm().getMode());
+            }
+            verifyNoInteractions(privacyIDEA);
+        }
+    }
+
+    /**
+     * Replaces the verifier of EntraID tokens of the authenticator.
+     */
+    private void setVerifier(EntraIdTokenHintVerifier verifier)
+    {
+        try
+        {
+            Field field = PrivacyIDEAAuthenticator.class.getDeclaredField("entraIdTokenHintVerifier");
+            field.setAccessible(true);
+            field.set(authenticator, verifier);
+        }
+        catch (ReflectiveOperationException e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
+    @Test
     public void badIdTokenHintEndsTheLoginWithoutAFailedLoginOfTheUser()
     {
         // verification of EntraID tokens on, user that the token names (null: no preferred_username)
@@ -729,6 +821,113 @@ public class PrivacyIDEAAuthenticatorTest
             {
                 verify(privacyIDEA, (boolean) row[2] ? times(1) : never())
                         .validateCheckWebAuthn(anyString(), any(), anyString(), eq((String) row[0]), anyMap(), anyMap());
+            }
+        }
+    }
+
+    @Test
+    public void webAuthnAndPasskeyChecksNameTheOriginOfKeycloak()
+    {
+        // The rule: each WebAuthn and passkey check names the origin of the Keycloak URL, never the origin that the page
+        // sent. A page with another origin sends nothing to privacyIDEA.
+        // base URL of Keycloak, origin that the page sent, expected origin of the request (null: no request)
+        Object[][] table = {
+                {"https://kc.example/", "https://kc.example", "https://kc.example"},
+                {"https://kc.example/", "https://KC.Example", "https://kc.example"},
+                {"https://kc.example/", "https://kc.example:443", "https://kc.example"},
+                {"https://KC.example:443/", "https://kc.example", "https://kc.example"},
+                {"https://kc.example:8443/", "https://kc.example:8443", "https://kc.example:8443"},
+                {"https://kc.example/auth/", "https://kc.example", "https://kc.example"},
+                {"http://[::1]:8080/", "http://[::1]:8080", "http://[::1]:8080"},
+                // The browser writes an IPv6 address in its short form, also if the Keycloak URL has the long form
+                {"http://[0:0:0:0:0:0:0:1]:8080/", "http://[::1]:8080", "http://[::1]:8080"},
+                {"https://[2001:DB8:0:0:1:0:0:1]/", "https://[2001:db8::1:0:0:1]", "https://[2001:db8::1:0:0:1]"},
+                {"https://[::ffff:192.0.2.1]/", "https://[::ffff:c000:201]", "https://[::ffff:c000:201]"},
+                // Another host of the same domain, for example a page that an attacker controls
+                {"https://kc.example/", "https://evil.kc.example", null},
+                {"https://kc.example/", "https://kc.example.evil", null},
+                {"https://kc.example/", "http://kc.example", null},
+                {"https://kc.example/", "https://kc.example:8443", null},
+                // No origin, but a URL
+                {"https://kc.example/", "https://kc.example/", null},
+                {"https://kc.example/", "https://kc.example/realms/test", null},
+                {"https://kc.example/", "https://kc.example?x=1", null},
+                {"https://kc.example/", "https://user@kc.example", null},
+                {"https://kc.example/", "kc.example", null},
+                {"https://kc.example/", "", null},
+                {"https://kc.example/", null, null},
+        };
+        for (Object[] row : table)
+        {
+            for (String check : new String[]{"passkey", "webauthn", "registration"})
+            {
+                setup();
+                String message = check + " " + Arrays.toString(row);
+                PrivacyIDEA privacyIDEA = mockRealm(Map.of(), true);
+                when(context.getUriInfo().getBaseUri()).thenReturn(URI.create((String) row[0]));
+                currentUser = rdUser;
+                AuthenticationForm piForm = new AuthenticationForm(new Configuration(Map.of()));
+                AuthenticationFormResult piFormResult = new AuthenticationFormResult();
+                piFormResult.origin = (String) row[1];
+                switch (check)
+                {
+                    case "passkey" ->
+                    {
+                        piForm.setMode(Mode.PASSKEY);
+                        piFormResult.passkeySignResponse = "{\"credential_id\":\"cred\"}";
+                    }
+                    case "webauthn" ->
+                    {
+                        piForm.setMode(Mode.WEBAUTHN);
+                        piFormResult.webAuthnSignResponse = "{\"credentialid\":\"cred\"}";
+                    }
+                    default ->
+                    {
+                        piForm.setMode(Mode.OTP);
+                        piFormResult.passkeyRegistrationResponse = "{\"id\":\"cred\"}";
+                    }
+                }
+                MultivaluedHashMap<String, String> formData = new MultivaluedHashMap<>();
+                formData.add(AUTH_FORM_RESULT, piFormResult.toString());
+                formData.add(AUTH_FORM, piForm.toString());
+                postForm(formData);
+
+                authenticator.action(context);
+
+                String expected = (String) row[2];
+                switch (check)
+                {
+                    case "passkey" ->
+                    {
+                        verify(privacyIDEA, times(expected == null ? 0 : 1).description(message))
+                                .validateCheckPasskey(any(), anyString(), eq(expected), anyMap(), anyMap());
+                        verify(privacyIDEA, times(expected == null ? 0 : 1).description(message))
+                                .validateCheckPasskey(any(), any(), any(), any(), any());
+                    }
+                    case "webauthn" ->
+                    {
+                        verify(privacyIDEA, times(expected == null ? 0 : 1).description(message))
+                                .validateCheckWebAuthn(anyString(), any(), anyString(), eq(expected), anyMap(), anyMap());
+                        verify(privacyIDEA, times(expected == null ? 0 : 1).description(message))
+                                .validateCheckWebAuthn(any(), any(), any(), any(), any(), any());
+                    }
+                    default ->
+                    {
+                        verify(privacyIDEA, times(expected == null ? 0 : 1).description(message))
+                                .validateCheckCompletePasskeyRegistration(any(), any(), anyString(), anyString(), eq(expected),
+                                                                          anyMap());
+                        verify(privacyIDEA, times(expected == null ? 0 : 1).description(message))
+                                .validateCheckCompletePasskeyRegistration(any(), any(), any(), any(), any(), any());
+                    }
+                }
+                // Without a check, nothing else goes to privacyIDEA, and no credential of the user was rejected
+                if (expected == null)
+                {
+                    verify(privacyIDEA, never().description(message)).validateCheck(any(), any(), any(), any(), any());
+                    verify(context, never().description(message)).failureChallenge(any(), any());
+                    verify(context, never().description(message)).success();
+                    verify(context, never().description(message)).success(anyString());
+                }
             }
         }
     }

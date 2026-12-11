@@ -18,6 +18,8 @@
  */
 package org.privacyidea.authenticator;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -64,6 +66,56 @@ public class UtilTest
     {
         util = new Util(new NoopLogger());
         config = new Configuration(new HashMap<>());
+    }
+
+    @Test
+    public void originIsWrittenAsTheBrowserWritesIt()
+    {
+        // The rule: the provider writes an origin as the browser does (WHATWG URL). The expected values come from
+        // new URL(url).origin in Node.js. URL, expected origin (null: no origin)
+        Object[][] table = {
+                {"https://kc.example/", "https://kc.example"},
+                {"HTTPS://KC.Example:443/auth/", "https://kc.example"},
+                {"http://kc.example:80/", "http://kc.example"},
+                {"https://kc.example:8443/", "https://kc.example:8443"},
+                {"http://[0:0:0:0:0:0:0:1]:8080/", "http://[::1]:8080"},
+                {"https://[2001:DB8:0:0:1:0:0:1]/", "https://[2001:db8::1:0:0:1]"},
+                {"https://[::ffff:192.0.2.1]/", "https://[::ffff:c000:201]"},
+                {"https://[::1.2.3.4]/", "https://[::102:304]"},
+                {"https://[2001:db8:0:1:1:1:1:1]/", "https://[2001:db8:0:1:1:1:1:1]"},
+                {"https://[0000:0000::0001]/", "https://[::1]"},
+                {"https://[1:0:0:2:0:0:0:3]/", "https://[1:0:0:2::3]"},
+                {"https://[::]/", "https://[::]"},
+                {"https://[1::]/", "https://[1::]"},
+                {"https://[1:2:3:4:5:6::]/", "https://[1:2:3:4:5:6::]"},
+                {"https://[1:2:3:4:5:6:7:8]/", "https://[1:2:3:4:5:6:7:8]"},
+                {"https://[FE80::ABCD]:443/", "https://[fe80::abcd]"},
+                {"http://[::1]:80/", "http://[::1]"},
+                // A browser has no URL with a zone, and no origin for another scheme or without a host
+                {"http://[fe80::1%25eth0]:8080/", null},
+                {"ftp://kc.example/", null},
+                {"https:/realms/test", null},
+        };
+        for (Object[] row : table)
+        {
+            URI uri;
+            try
+            {
+                uri = new URI((String) row[0]);
+            }
+            catch (URISyntaxException e)
+            {
+                uri = null;
+            }
+            assertEquals(Arrays.toString(row), row[1], Util.origin(uri));
+        }
+        // The origin that the page sends is written the same way
+        assertEquals("http://[::1]:8080", Util.originOfText("http://[0:0:0:0:0:0:0:1]:8080"));
+        assertEquals("http://[::1]:8080", Util.originOfText("http://[::1]:8080"));
+        assertNull(Util.originOfText("http://[::1]:8080/"));
+        assertNull(Util.ipv6Host("[kc.example]"));
+        assertNull(Util.ipv6Host("[1.2.3.4]"));
+        assertNull(Util.ipv6Host("[]"));
     }
 
     @Test

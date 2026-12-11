@@ -70,6 +70,10 @@ final class Const
     // Set when this provider has checked the password on its own login form. Keycloak's PASSWORD_VALIDATED is only set
     // by its own password forms, so a new run of authenticate() needs this note to keep remember device.
     static final String NOTE_PASSWORD_CHECKED = "pi_password_checked";
+    // The ID of the user that an id_token_hint selected without a verification, because the setting "Disable EntraID
+    // id_token_hint Verification" is on. Anybody can make such a token, so the group settings never let this user skip
+    // the second factor. The note stays for the whole login, also when Keycloak runs the step again.
+    static final String NOTE_USER_FROM_UNVERIFIED_TOKEN = "pi_user_from_unverified_token";
 
     // Remember device: checkbox on the privacyIDEA form and the opt-in parameter of /validate/check
     static final String FORM_REMEMBER_DEVICE = "rememberDevice";
