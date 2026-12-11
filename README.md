@@ -242,3 +242,4 @@ because it does not contain the java-client.
 - [privacyIDEA documentation](https://privacyidea.readthedocs.io)
 - [privacyIDEA community forum](https://community.privacyidea.org)
 - Bugs and feature requests: [issues of this repository](https://github.com/privacyidea/keycloak-provider/issues)
+- Security vulnerabilities: do not open an issue. See [SECURITY.md](SECURITY.md).
