@@ -1,5 +1,11 @@
 # Changelog
 
+### v1.8.1 - TBD
+
+* Bugfix: Logins work with Keycloak 26.8.3 and later, which failed with a `StackOverflowError` or started again.
+    The provider also no longer replaces the user that an earlier step set: a passkey, `id_token_hint` or username of
+    another user ends the login with "Invalid username or password.".
+
 ### v1.8.0 - 2026-07-01
 
 * Feature: Optionally use a separate User-Agent ("entraid-via-keycloak") for requests that originate from an
