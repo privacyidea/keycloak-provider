@@ -6,9 +6,9 @@ name: zizmor
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [ "master", "branch-*" ]
   pull_request:
-    branches: [ "master" ]
+    branches: [ "master", "branch-*" ]
 
 permissions:
   contents: read
