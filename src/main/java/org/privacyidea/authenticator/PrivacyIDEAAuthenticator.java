@@ -228,9 +228,10 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
         // If no user is present, request it. Optionally request the password if not disabled.
         UserModel user = context.getUser();
 
+        // Never call context.clearUser(): since Keycloak 26.8.3 it resets the whole flow, and setUser refuses to replace
+        // the user of a login in every Keycloak version.
         if (user == null)
         {
-            context.clearUser();
             piForm.setMode(config.isDisablePasswordCheck() ? Mode.USERNAME : Mode.USERNAMEPASSWORD);
         }
         else
@@ -378,7 +379,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     }
                     else
                     {
-                        context.clearUser();
+                        // Keycloak refuses another user than the one an earlier step set, with USER_CONFLICT
                         context.setUser(userModel);
                     }
                 }
@@ -501,7 +502,6 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     {
                         if (StringUtil.isNotBlank(response.username))
                         {
-                            context.clearUser();
                             UserModel userModel = context.getSession().users().getUserByUsername(context.getRealm(), response.username);
                             if (userModel == null)
                             {
@@ -511,6 +511,7 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                                 context.challenge(responseForm);
                                 return;
                             }
+                            // Keycloak refuses another user than the one of this login, with USER_CONFLICT
                             context.setUser(userModel);
                         }
                         if (context.getUser() == null)
@@ -657,7 +658,8 @@ public class PrivacyIDEAAuthenticator implements org.keycloak.authentication.Aut
                     return;
                 }
             }
-            context.clearUser();
+            // The browser sends the mode of the form back, so this can run for a login that has a user. Keycloak refuses
+            // another user than that one, with USER_CONFLICT.
             context.setUser(userModel);
 
             // Now that we have a user, we can check if MFA is required for the user's groups
